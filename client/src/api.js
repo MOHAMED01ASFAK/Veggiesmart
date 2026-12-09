@@ -104,15 +104,34 @@ export function getAuthSession() {
 
 export function setAuthSession(session) {
   if (!session?.phone || !session?.role || !session?.token) return;
-  localStorage.setItem(
-    AUTH_STORAGE_KEY,
-    JSON.stringify({
-      phone: session.phone,
-      role: session.role,
-      token: session.token,
-    })
-  );
+  const payload = {
+    phone: session.phone,
+    role: session.role,
+    token: session.token,
+    name: session.name || '',
+    area: session.area || '',
+    address: session.address || '',
+  };
+  localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(payload));
   localStorage.setItem('hv_customer_phone', session.phone);
+  if (session.area) localStorage.setItem('hv_area', session.area);
+  if (session.name || session.address || session.area) {
+    try {
+      const prev = JSON.parse(localStorage.getItem('hv_customer') || '{}');
+      localStorage.setItem(
+        'hv_customer',
+        JSON.stringify({
+          ...prev,
+          name: session.name || prev.name || '',
+          phone: session.phone,
+          locality: session.area || prev.locality || '',
+          address: session.address || prev.address || '',
+        })
+      );
+    } catch {
+      // ignore storage error
+    }
+  }
 }
 
 export function clearAuthSession() {

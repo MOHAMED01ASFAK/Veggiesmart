@@ -143,7 +143,7 @@ export default function Storefront({ onNavigate, auth, onLogout }) {
   const [offlineMode, setOfflineMode] = useState(false);
 
   const [selectedAreaName, setSelectedAreaName] = useState(
-    () => localStorage.getItem('hv_area') || ''
+    () => auth?.area || localStorage.getItem('hv_area') || ''
   );
   const [category, setCategory] = useState('All');
   const [search, setSearch] = useState('');
@@ -681,6 +681,7 @@ export default function Storefront({ onNavigate, auth, onLogout }) {
         onClearCart={() => setCart([])}
         selectedArea={selectedArea}
         settings={settings}
+        auth={auth}
         defaultPhone={auth?.phone}
         storeOpen={settings.store_open !== false}
         onNavigate={onNavigate}

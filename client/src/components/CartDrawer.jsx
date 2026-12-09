@@ -29,6 +29,7 @@ export default function CartDrawer({
   onClearCart,
   selectedArea,
   settings,
+  auth,
   defaultPhone,
   storeOpen = true,
   onNavigate,
@@ -38,11 +39,11 @@ export default function CartDrawer({
     Array.isArray(settings?.delivery_slots) && settings.delivery_slots.length > 0
       ? settings.delivery_slots
       : SLOTS;
-  const [name, setName] = useState(saved.name || '');
-  const [phone, setPhone] = useState(defaultPhone || saved.phone || '');
-  const [address, setAddress] = useState(saved.address || '');
+  const [name, setName] = useState(saved.name || auth?.name || '');
+  const [phone, setPhone] = useState(defaultPhone || auth?.phone || saved.phone || '');
+  const [address, setAddress] = useState(saved.address || auth?.address || '');
   const [locality, setLocality] = useState(
-    saved.locality || selectedArea?.name || PERIYAKULAM_ZONES[0]
+    saved.locality || auth?.area || selectedArea?.name || PERIYAKULAM_ZONES[0]
   );
   const [landmark, setLandmark] = useState(saved.landmark || '');
   const [slot, setSlot] = useState(availableSlots[0]);

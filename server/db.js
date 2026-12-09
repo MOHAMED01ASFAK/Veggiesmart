@@ -42,8 +42,10 @@ db.exec(`
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     phone TEXT NOT NULL UNIQUE,
+    area TEXT DEFAULT '',
     address TEXT NOT NULL,
     landmark TEXT DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'customer',
     created_at TEXT DEFAULT (datetime('now'))
   );
 
@@ -128,6 +130,18 @@ try {
 
 try {
   db.exec("ALTER TABLE vegetables ADD COLUMN pack_weights TEXT DEFAULT '[\"250g\",\"500g\",\"1kg\"]'");
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec("ALTER TABLE customers ADD COLUMN area TEXT DEFAULT ''");
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec("ALTER TABLE customers ADD COLUMN role TEXT NOT NULL DEFAULT 'customer'");
 } catch {
   // Column already exists
 }

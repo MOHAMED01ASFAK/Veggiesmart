@@ -214,27 +214,30 @@ app.post('/api/auth/request-otp', (req, res) => {
   });
 });
 
-app.post('/api/auth/verify-otp', (req, res) => {
-  const phone = normalizePhone(req.body?.phone);
-  const code = String(req.body?.otp || '').trim();
+function verifyOtpRecord(phone, code) {
   if (!/^[6-9]\d{9}$/.test(phone)) {
-    return res.status(400).json({ error: 'Please enter a valid 10-digit +91 mobile number.' });
+    return { error: 'Please enter a valid 10-digit +91 mobile number.', status: 400 };
   }
   if (!/^\d{6}$/.test(code)) {
-    return res.status(400).json({ error: 'Please enter the 6-digit OTP.' });
+    return { error: 'Please enter the 6-digit OTP.', status: 400 };
   }
-
   const record = db.prepare('SELECT * FROM otp_codes WHERE phone = ?').get(phone);
   if (!record || record.code !== code) {
-    return res.status(401).json({ error: 'Invalid OTP. Please check and try again.' });
+    return { error: 'Invalid OTP. Please check and try again.', status: 401 };
   }
   if (new Date(record.expires_at).getTime() < Date.now()) {
-    return res.status(401).json({ error: 'OTP has expired. Please request a new one.' });
+    return { error: 'OTP has expired. Please request a new one.', status: 401 };
   }
-
   db.prepare('DELETE FROM otp_codes WHERE phone = ?').run(phone);
-  const role = isOwnerPhone(phone) ? 'owner' : 'customer';
-  const token = signUserToken({ phone, role });
+  return { ok: true };
+}
+
+function issueAuthSession(res, customer) {
+  const role = isOwnerPhone(customer.phone) ? 'owner' : 'customer';
+  if (customer.role !== role) {
+    db.prepare('UPDATE customers SET role = ? WHERE phone = ?').run(role, customer.phone);
+  }
+  const token = signUserToken({ phone: customer.phone, role });
   const cookieOpts = {
     httpOnly: true,
     sameSite: 'lax',
@@ -247,14 +250,114 @@ app.post('/api/auth/verify-otp', (req, res) => {
   } else {
     res.clearCookie(COOKIE_NAME);
   }
+  return {
+    token,
+    user: {
+      id: customer.id,
+      name: customer.name || '',
+      phone: customer.phone,
+      area: customer.area || '',
+      address: customer.address || '',
+      role,
+    },
+  };
+}
 
-  res.json({ ok: true, user: { phone, role }, token });
+app.post('/api/auth/register', (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  const phone = normalizePhone(req.body?.phone);
+  const code = String(req.body?.otp || '').trim();
+  const area = String(req.body?.area || '').trim();
+  const address = String(req.body?.address || '').trim();
+
+  if (name.length < 2) {
+    return res.status(400).json({ error: 'Please enter your full name.' });
+  }
+  if (address.length < 5) {
+    return res.status(400).json({ error: 'Please enter your street or door address.' });
+  }
+  const otpCheck = verifyOtpRecord(phone, code);
+  if (!otpCheck.ok) {
+    return res.status(otpCheck.status).json({ error: otpCheck.error });
+  }
+
+  const existing = db.prepare('SELECT id FROM customers WHERE phone = ?').get(phone);
+  if (existing) {
+    return res.status(409).json({
+      error: 'An account with this mobile number already exists. Please switch to Login.',
+    });
+  }
+
+  const role = isOwnerPhone(phone) ? 'owner' : 'customer';
+  const info = db
+    .prepare(
+      'INSERT INTO customers (name, phone, area, address, role) VALUES (?, ?, ?, ?, ?)'
+    )
+    .run(name, phone, area, address, role);
+  const created = db.prepare('SELECT * FROM customers WHERE id = ?').get(info.lastInsertRowid);
+  const session = issueAuthSession(res, created);
+  res.status(201).json({ ok: true, ...session });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const phone = normalizePhone(req.body?.phone);
+  const code = String(req.body?.otp || '').trim();
+  const otpCheck = verifyOtpRecord(phone, code);
+  if (!otpCheck.ok) {
+    return res.status(otpCheck.status).json({ error: otpCheck.error });
+  }
+
+  let customer = db.prepare('SELECT * FROM customers WHERE phone = ?').get(phone);
+  if (!customer) {
+    if (isOwnerPhone(phone)) {
+      const info = db
+        .prepare(
+          'INSERT INTO customers (name, phone, area, address, role) VALUES (?, ?, ?, ?, ?)'
+        )
+        .run('Azeez Mart Owner', phone, 'Periyakulam Town', 'Azeez Mart Store', 'owner');
+      customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(info.lastInsertRowid);
+    } else {
+      return res.status(404).json({
+        error: 'No account found for this mobile number. Please Create Account first.',
+      });
+    }
+  }
+
+  const session = issueAuthSession(res, customer);
+  res.json({ ok: true, ...session });
+});
+
+app.post('/api/auth/verify-otp', (req, res) => {
+  const phone = normalizePhone(req.body?.phone);
+  const code = String(req.body?.otp || '').trim();
+  const otpCheck = verifyOtpRecord(phone, code);
+  if (!otpCheck.ok) {
+    return res.status(otpCheck.status).json({ error: otpCheck.error });
+  }
+  const role = isOwnerPhone(phone) ? 'owner' : 'customer';
+  const customer = db.prepare('SELECT * FROM customers WHERE phone = ?').get(phone) || {
+    phone,
+    role,
+  };
+  const session = issueAuthSession(res, customer);
+  res.json({ ok: true, ...session });
 });
 
 app.get('/api/auth/me', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.json({ authenticated: false, user: null });
-  res.json({ authenticated: true, user });
+  const authUser = getAuthenticatedUser(req);
+  if (!authUser) return res.json({ authenticated: false, user: null });
+  const customer = db.prepare('SELECT * FROM customers WHERE phone = ?').get(authUser.phone);
+  const role = isOwnerPhone(authUser.phone) ? 'owner' : authUser.role;
+  res.json({
+    authenticated: true,
+    user: {
+      phone: authUser.phone,
+      role,
+      name: customer?.name || '',
+      area: customer?.area || '',
+      address: customer?.address || '',
+    },
+  });
 });
 
 app.post('/api/auth/logout', (_req, res) => {
@@ -266,6 +369,10 @@ app.post('/api/auth/logout', (_req, res) => {
 // Create customer order (Checkout)
 app.post('/api/orders', (req, res) => {
   try {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Please create an account or log in to place an order.' });
+    }
     const currentSettings = getPublicSettings();
     if (!currentSettings.store_open) {
       return res.status(400).json({ error: 'Store is currently closed for orders. Please check back later.' });

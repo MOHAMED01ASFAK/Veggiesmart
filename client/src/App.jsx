@@ -28,7 +28,14 @@ export default function App() {
     apiFetch('/api/auth/me')
       .then((res) => {
         if (res.authenticated && res.user) {
-          const next = { ...stored, phone: res.user.phone, role: res.user.role };
+          const next = {
+            ...stored,
+            phone: res.user.phone,
+            role: res.user.role,
+            name: res.user.name || stored.name || '',
+            area: res.user.area || stored.area || '',
+            address: res.user.address || stored.address || '',
+          };
           setAuthSession(next);
           setAuth(next);
         } else {
