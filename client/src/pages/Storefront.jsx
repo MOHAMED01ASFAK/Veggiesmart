@@ -7,7 +7,7 @@ import {
   WEIGHT_OPTIONS,
 } from '../api';
 import CartDrawer from '../components/CartDrawer';
-import { CartIcon, CloseIcon, HeartIcon, PinIcon, SearchIcon, TruckIcon } from '../components/Icons';
+import { AzeezLogo, CartIcon, CloseIcon, HeartIcon, PinIcon, SearchIcon, TruckIcon } from '../components/Icons';
 import VegCard from '../components/VegCard';
 import VegImage from '../components/VegImage';
 import { CATEGORY_LABELS_TA, UI_TEXT } from '../i18n';
@@ -321,13 +321,16 @@ export default function Storefront({ onNavigate }) {
       <header class="sticky top-0 z-30 border-b border-green-800/10 bg-green-700 text-white shadow-sm">
         <div class="mx-auto max-w-5xl px-3 py-2.5 sm:px-4">
           <div class="flex items-center justify-between gap-2">
-            <div class="min-w-0">
-              <h1 class="truncate text-base font-extrabold tracking-tight sm:text-xl">
-                {settings.store_name || 'Azeez Mart'}
-              </h1>
-              <p class="truncate text-[11px] text-green-100">
-                {t.tagline} • {t.minOrder} ₹{minOrder}
-              </p>
+            <div class="flex min-w-0 items-center gap-2.5">
+              <AzeezLogo className="h-9 w-9 shrink-0 shadow-sm sm:h-10 sm:w-10" />
+              <div class="min-w-0">
+                <h1 class="truncate text-base font-extrabold tracking-tight sm:text-xl">
+                  {settings.store_name || 'Azeez Mart'}
+                </h1>
+                <p class="truncate text-[11px] text-green-100">
+                  {t.tagline} • {t.minOrder} ₹{minOrder}
+                </p>
+              </div>
             </div>
 
             <div class="flex shrink-0 items-center gap-1 sm:gap-2">

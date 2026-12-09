@@ -81,3 +81,28 @@ export function HeartIcon({ className = 'w-4 h-4', filled = false }) {
     </svg>
   );
 }
+
+export function AzeezLogo({ className = 'w-9 h-9' }) {
+  return (
+    <svg className={className} viewBox="0 0 40 40" fill="none" aria-hidden="true">
+      <rect x="1" y="1" width="38" height="38" rx="11" fill="#FFFBEB" stroke="#BBF7D0" strokeWidth="1.5" />
+      <path
+        d="M20 11.5C20 6.5 27 5.5 29 7.5C27 11.5 22.5 13 20 11.5Z"
+        fill="#22C55E"
+      />
+      <path
+        d="M11.5 31L19.1 13.2C19.5 12.2 20.5 12.2 20.9 13.2L28.5 31"
+        stroke="#059669"
+        strokeWidth="3.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M14.2 24.5Q20 27.6 25.8 24.5"
+        stroke="#059669"
+        strokeWidth="2.8"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
