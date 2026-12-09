@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "seed": "npm --prefix server run seed",
-    "build": "npm --prefix client install && npm --prefix client run build && npm --prefix server install",
+    "build": "npm --prefix client install --include=dev && npm --prefix client run build && npm --prefix server install",
     "verify:size": "node scripts/verify-size.js",
     "start": "npm --prefix server run start",
     "dev:server": "npm --prefix server run dev",
