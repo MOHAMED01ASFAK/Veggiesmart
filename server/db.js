@@ -95,6 +95,13 @@ db.exec(`
     value TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS otp_codes (
+    phone TEXT PRIMARY KEY,
+    code TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    created_at TEXT DEFAULT (datetime('now'))
+  );
+
   CREATE INDEX IF NOT EXISTS idx_customers_phone ON customers(phone);
   CREATE INDEX IF NOT EXISTS idx_orders_phone ON orders(phone);
   CREATE INDEX IF NOT EXISTS idx_orders_number ON orders(order_number);
@@ -115,6 +122,12 @@ try {
 
 try {
   db.exec("ALTER TABLE vegetables ADD COLUMN name_ta TEXT DEFAULT ''");
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec("ALTER TABLE vegetables ADD COLUMN pack_weights TEXT DEFAULT '[\"250g\",\"500g\",\"1kg\"]'");
 } catch {
   // Column already exists
 }
@@ -140,6 +153,15 @@ export function setSetting(key, value) {
 export function getPublicSettings() {
   return {
     store_name: getSetting('store_name', 'Azeez Mart'),
+    store_open: Boolean(getSetting('store_open', true)),
+    announcement_banner: getSetting(
+      'announcement_banner',
+      'Picked Fresh at 5 AM · Delivered in Your Slot'
+    ),
+    delivery_slots: getSetting('delivery_slots', [
+      'Morning 7 AM – 10 AM',
+      'Evening 5 PM – 8 PM',
+    ]),
     owner_whatsapp: getSetting('owner_whatsapp', '919876543210'),
     upi_id: getSetting('upi_id', 'azeezmart@upi'),
     free_delivery_threshold: Number(getSetting('free_delivery_threshold', 300)),

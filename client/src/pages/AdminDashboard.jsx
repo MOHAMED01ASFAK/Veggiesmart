@@ -47,7 +47,7 @@ const STATUS_BADGES = {
   Cancelled: 'bg-red-100 text-red-800',
 };
 
-export default function AdminDashboard({ onNavigate }) {
+export default function AdminDashboard({ onNavigate, auth, onLogout }) {
   const [authChecked, setAuthChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [pin, setPin] = useState('');
@@ -68,8 +68,11 @@ export default function AdminDashboard({ onNavigate }) {
   const [newVeg, setNewVeg] = useState({
     name: '',
     local_name: '',
+    name_ta: '',
     category: 'Daily Essentials',
     price_per_kg: '',
+    pack_weights: '250g, 500g, 1kg',
+    in_stock: 1,
     image_url: '',
   });
   const [compressingPhoto, setCompressingPhoto] = useState(false);
@@ -157,6 +160,7 @@ export default function AdminDashboard({ onNavigate }) {
   async function handleLogout() {
     await apiFetch('/api/admin/logout', { method: 'POST' });
     setAuthenticated(false);
+    if (onLogout) onLogout();
   }
 
   async function updateOrder(orderId, patch) {
@@ -202,8 +206,12 @@ export default function AdminDashboard({ onNavigate }) {
         body: JSON.stringify({
           name: editingVeg.name,
           local_name: editingVeg.local_name,
+          name_ta: editingVeg.name_ta,
           category: editingVeg.category,
           price: Number(editingVeg.price_per_kg),
+          image_url: editingVeg.image_url,
+          pack_weights: editingVeg.pack_weights_text ?? editingVeg.pack_weights,
+          in_stock: editingVeg.in_stock ? 1 : 0,
         }),
       });
       setVegetables((prev) => prev.map((v) => (v.id === editingVeg.id ? res.product : v)));
@@ -263,8 +271,11 @@ export default function AdminDashboard({ onNavigate }) {
       setNewVeg({
         name: '',
         local_name: '',
+        name_ta: '',
         category: 'Daily Essentials',
         price_per_kg: '',
+        pack_weights: '250g, 500g, 1kg',
+        in_stock: 1,
         image_url: '',
       });
       showToast('Added new vegetable!');
@@ -273,9 +284,10 @@ export default function AdminDashboard({ onNavigate }) {
     }
   }
 
-  async function handleDeleteVeg(id) {
-    await apiFetch(`/api/admin/vegetables/${id}`, { method: 'DELETE' });
-    setVegetables((prev) => prev.filter((v) => v.id !== id));
+  async function handleDeleteVeg(veg) {
+    if (!window.confirm(`Delete "${veg.name}" from catalog?`)) return;
+    await apiFetch(`/api/admin/vegetables/${veg.id}`, { method: 'DELETE' });
+    setVegetables((prev) => prev.filter((v) => v.id !== veg.id));
     showToast('Removed vegetable');
   }
 
@@ -363,22 +375,29 @@ export default function AdminDashboard({ onNavigate }) {
       <header class="sticky top-0 z-30 border-b border-slate-200 bg-green-800 text-white">
         <div class="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
           <div class="flex items-center gap-2">
+            <h1 class="text-base font-extrabold">Owner Dashboard</h1>
+            {auth?.phone && (
+              <span class="hidden rounded-full bg-green-900/50 px-2 py-0.5 text-[11px] font-medium text-green-100 sm:inline">
+                +91 {auth.phone}
+              </span>
+            )}
+          </div>
+          <div class="flex items-center gap-2">
             <button
               type="button"
               onClick={() => onNavigate('/')}
-              class="rounded-lg bg-green-900/60 px-2.5 py-1 text-xs font-semibold hover:bg-green-900"
+              class="rounded-lg bg-white px-2.5 py-1 text-xs font-bold text-green-900 hover:bg-green-50"
             >
-              ← Store
+              Store View
             </button>
-            <h1 class="text-base font-extrabold">Owner Dashboard</h1>
+            <button
+              type="button"
+              onClick={handleLogout}
+              class="rounded-lg bg-green-900/60 px-3 py-1 text-xs font-semibold hover:bg-green-900"
+            >
+              Logout
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={handleLogout}
-            class="rounded-lg bg-green-900/60 px-3 py-1 text-xs font-semibold hover:bg-green-900"
-          >
-            Logout
-          </button>
         </div>
 
         {/* Tabs */}
@@ -714,14 +733,21 @@ export default function AdminDashboard({ onNavigate }) {
                         <div class="flex justify-end gap-2">
                           <button
                             type="button"
-                            onClick={() => setEditingVeg({ ...v })}
+                            onClick={() =>
+                              setEditingVeg({
+                                ...v,
+                                pack_weights_text: Array.isArray(v.pack_weights)
+                                  ? v.pack_weights.join(', ')
+                                  : '250g, 500g, 1kg',
+                              })
+                            }
                             class="text-xs font-semibold text-green-700 hover:underline"
                           >
                             Edit
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDeleteVeg(v.id)}
+                            onClick={() => handleDeleteVeg(v)}
                             class="text-xs font-semibold text-red-600 hover:underline"
                           >
                             Delete
@@ -800,6 +826,35 @@ export default function AdminDashboard({ onNavigate }) {
                     </button>
                   </div>
                 </div>
+                <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <input
+                    type="text"
+                    placeholder="Tamil Script (தக்காளி)"
+                    value={editingVeg.name_ta || ''}
+                    onInput={(e) =>
+                      setEditingVeg({ ...editingVeg, name_ta: e.currentTarget.value })
+                    }
+                    class="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Pack weights (250g, 500g, 1kg)"
+                    value={editingVeg.pack_weights_text || ''}
+                    onInput={(e) =>
+                      setEditingVeg({ ...editingVeg, pack_weights_text: e.currentTarget.value })
+                    }
+                    class="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Image URL"
+                    value={editingVeg.image_url || ''}
+                    onInput={(e) =>
+                      setEditingVeg({ ...editingVeg, image_url: e.currentTarget.value })
+                    }
+                    class="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                  />
+                </div>
               </form>
             )}
 
@@ -845,6 +900,30 @@ export default function AdminDashboard({ onNavigate }) {
                   onInput={(e) => setNewVeg({ ...newVeg, price_per_kg: e.currentTarget.value })}
                   class="rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
                 />
+                <input
+                  type="text"
+                  placeholder="Tamil Script (e.g. சௌ சௌ)"
+                  value={newVeg.name_ta}
+                  onInput={(e) => setNewVeg({ ...newVeg, name_ta: e.currentTarget.value })}
+                  class="rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+                />
+                <input
+                  type="text"
+                  placeholder="Pack Weights (250g, 500g, 1kg)"
+                  value={newVeg.pack_weights}
+                  onInput={(e) => setNewVeg({ ...newVeg, pack_weights: e.currentTarget.value })}
+                  class="rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+                />
+                <label class="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(newVeg.in_stock)}
+                    onChange={(e) =>
+                      setNewVeg({ ...newVeg, in_stock: e.currentTarget.checked ? 1 : 0 })
+                    }
+                  />
+                  Available Today (In Stock)
+                </label>
               </div>
 
               <div class="mt-2.5 flex flex-wrap items-center gap-2">
@@ -901,9 +980,73 @@ export default function AdminDashboard({ onNavigate }) {
             onSubmit={handleSaveSettings}
             class="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
           >
-            <h2 class="text-base font-bold text-slate-900">Store &amp; Delivery Settings</h2>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h2 class="text-base font-bold text-slate-900">Store &amp; Delivery Settings</h2>
+              <button
+                type="button"
+                onClick={() =>
+                  setSettings({ ...settings, store_open: settings.store_open === false })
+                }
+                class={`rounded-full px-3.5 py-1.5 text-xs font-extrabold transition ${
+                  settings.store_open !== false
+                    ? 'bg-green-100 text-green-800'
+                    : 'bg-red-100 text-red-700'
+                }`}
+              >
+                {settings.store_open !== false ? 'Store: OPEN' : 'Store: CLOSED'}
+              </button>
+            </div>
 
             <div class="grid gap-3 sm:grid-cols-2">
+              <div class="sm:col-span-2">
+                <label class="mb-1 block text-xs font-semibold text-slate-600">
+                  Top Announcement Banner
+                </label>
+                <input
+                  type="text"
+                  value={settings.announcement_banner || ''}
+                  onInput={(e) =>
+                    setSettings({ ...settings, announcement_banner: e.currentTarget.value })
+                  }
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label class="mb-1 block text-xs font-semibold text-slate-600">
+                  Minimum Order Amount (₹)
+                </label>
+                <input
+                  type="number"
+                  value={settings.min_order_amount ?? 50}
+                  onInput={(e) =>
+                    setSettings({ ...settings, min_order_amount: Number(e.currentTarget.value) })
+                  }
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label class="mb-1 block text-xs font-semibold text-slate-600">
+                  Delivery Slots (comma-separated)
+                </label>
+                <input
+                  type="text"
+                  value={
+                    Array.isArray(settings.delivery_slots)
+                      ? settings.delivery_slots.join(', ')
+                      : ''
+                  }
+                  onInput={(e) =>
+                    setSettings({
+                      ...settings,
+                      delivery_slots: e.currentTarget.value
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean),
+                    })
+                  }
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
               <div>
                 <label class="mb-1 block text-xs font-semibold text-slate-600">Store Name</label>
                 <input

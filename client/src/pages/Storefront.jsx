@@ -126,7 +126,8 @@ function QuickViewModal({ veg, lang, selectedWeight, onSelectWeight, qtyInCart, 
   );
 }
 
-export default function Storefront({ onNavigate }) {
+export default function Storefront({ onNavigate, auth, onLogout }) {
+  const isOwner = auth?.role === 'owner';
   const [lang, setLang] = useState(() => localStorage.getItem('hv_lang') || 'en');
   const t = UI_TEXT[lang] || UI_TEXT.en;
 
@@ -232,6 +233,7 @@ export default function Storefront({ onNavigate }) {
     const greensCategories = new Set(['Greens / Keerai', 'Leafy Greens']);
 
     return vegetables.filter((v) => {
+      if (!v.in_stock) return false;
       let catMatch = false;
       if (category === 'All') catMatch = true;
       else if (category === 'Vegetables') catMatch = vegCategories.has(v.category);
@@ -248,8 +250,9 @@ export default function Storefront({ onNavigate }) {
     });
   }, [vegetables, category, search]);
 
-  const freshPicks = useMemo(() => vegetables.slice(0, 6), [vegetables]);
-  const bestSellers = useMemo(() => vegetables.slice(6, 12), [vegetables]);
+  const inStockVegetables = useMemo(() => vegetables.filter((v) => v.in_stock), [vegetables]);
+  const freshPicks = useMemo(() => inStockVegetables.slice(0, 6), [inStockVegetables]);
+  const bestSellers = useMemo(() => inStockVegetables.slice(6, 12), [inStockVegetables]);
 
   function getSelectedWeight(vegId) {
     return weights[vegId] || 500;
@@ -363,13 +366,24 @@ export default function Storefront({ onNavigate }) {
                 <TruckIcon className="w-3.5 h-3.5" />
                 <span class="hidden sm:inline">{t.myOrders}</span>
               </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('/admin')}
-                class="rounded-lg bg-green-800/40 px-2 py-1 text-[11px] font-semibold text-green-100 hover:bg-green-800 sm:px-2.5 sm:py-1.5 sm:text-xs"
-              >
-                {t.owner}
-              </button>
+              {isOwner && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/admin')}
+                  class="rounded-lg bg-amber-400 px-2 py-1 text-[11px] font-extrabold text-slate-900 hover:bg-amber-300 sm:px-2.5 sm:py-1.5 sm:text-xs"
+                >
+                  {t.owner}
+                </button>
+              )}
+              {onLogout && (
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  class="rounded-lg bg-green-800/40 px-2 py-1 text-[11px] font-semibold text-green-100 hover:bg-green-800 sm:px-2.5 sm:py-1.5 sm:text-xs"
+                >
+                  Logout
+                </button>
+              )}
             </div>
           </div>
 
@@ -452,9 +466,17 @@ export default function Storefront({ onNavigate }) {
       <main class="mx-auto max-w-5xl px-3 pt-4 sm:px-4">
         {/* Hero Banner */}
         <div class="mb-4 rounded-2xl bg-gradient-to-r from-green-700 to-emerald-600 px-4 py-3.5 text-white shadow-sm">
-          <p class="text-sm font-extrabold sm:text-base">{t.heroTitle}</p>
+          <p class="text-sm font-extrabold sm:text-base">
+            {settings.announcement_banner || t.heroTitle}
+          </p>
           <p class="mt-0.5 text-xs text-green-100">{t.heroSub}</p>
         </div>
+
+        {settings.store_open === false && (
+          <div class="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700">
+            Store is currently closed for new orders. You can still browse today&apos;s rates and check My Orders.
+          </div>
+        )}
 
         {offlineMode && (
           <div class="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
@@ -659,6 +681,8 @@ export default function Storefront({ onNavigate }) {
         onClearCart={() => setCart([])}
         selectedArea={selectedArea}
         settings={settings}
+        defaultPhone={auth?.phone}
+        storeOpen={settings.store_open !== false}
         onNavigate={onNavigate}
       />
     </div>

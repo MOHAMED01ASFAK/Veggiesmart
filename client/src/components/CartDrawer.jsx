@@ -29,17 +29,23 @@ export default function CartDrawer({
   onClearCart,
   selectedArea,
   settings,
+  defaultPhone,
+  storeOpen = true,
   onNavigate,
 }) {
   const saved = loadSavedCustomer();
+  const availableSlots =
+    Array.isArray(settings?.delivery_slots) && settings.delivery_slots.length > 0
+      ? settings.delivery_slots
+      : SLOTS;
   const [name, setName] = useState(saved.name || '');
-  const [phone, setPhone] = useState(saved.phone || '');
+  const [phone, setPhone] = useState(defaultPhone || saved.phone || '');
   const [address, setAddress] = useState(saved.address || '');
   const [locality, setLocality] = useState(
     saved.locality || selectedArea?.name || PERIYAKULAM_ZONES[0]
   );
   const [landmark, setLandmark] = useState(saved.landmark || '');
-  const [slot, setSlot] = useState(SLOTS[0]);
+  const [slot, setSlot] = useState(availableSlots[0]);
   const [paymentMethod, setPaymentMethod] = useState('COD');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -388,7 +394,7 @@ export default function CartDrawer({
                 <div>
                   <label class="mb-1 block text-xs font-semibold text-slate-600">Delivery Slot</label>
                   <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                    {SLOTS.map((s) => (
+                    {availableSlots.map((s) => (
                       <button
                         type="button"
                         key={s}
@@ -422,10 +428,14 @@ export default function CartDrawer({
             <button
               type="submit"
               form="checkout-form"
-              disabled={submitting}
+              disabled={submitting || !storeOpen}
               class="w-full rounded-xl bg-green-600 py-3 text-sm font-bold text-white shadow-md hover:bg-green-700 disabled:opacity-60"
             >
-              {submitting ? 'Placing Order...' : `Place Order • ₹${total}`}
+              {!storeOpen
+                ? 'Store Currently Closed'
+                : submitting
+                  ? 'Placing Order...'
+                  : `Place Order • ₹${total}`}
             </button>
           </div>
         )}

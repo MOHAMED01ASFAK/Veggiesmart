@@ -6,9 +6,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  AUTH_COOKIE_NAME,
   COOKIE_NAME,
+  getAuthenticatedUser,
+  isOwnerPhone,
+  normalizePhone,
   requireAdmin,
+  requireOwner,
   signAdminToken,
+  signUserToken,
   verifyAdminToken,
   verifyPinValue,
 } from './auth.js';
@@ -143,20 +149,127 @@ app.get('/api/health', (_req, res) => {
   }
 });
 
-// Public catalog + settings
-app.get('/api/catalog', (_req, res) => {
-  const vegetables = db
-    .prepare('SELECT * FROM vegetables ORDER BY sort_order ASC, id ASC')
-    .all();
+function formatProductRow(row) {
+  let packWeights = ['250g', '500g', '1kg'];
+  if (row?.pack_weights) {
+    try {
+      const parsed = JSON.parse(row.pack_weights);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        packWeights = parsed;
+      }
+    } catch {
+      // keep default
+    }
+  }
+  return { ...row, pack_weights: packWeights };
+}
+
+function serializePackWeights(raw) {
+  if (Array.isArray(raw) && raw.length > 0) {
+    return JSON.stringify(raw.map((w) => String(w).trim()).filter(Boolean));
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const parts = raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length > 0) return JSON.stringify(parts);
+  }
+  return JSON.stringify(['250g', '500g', '1kg']);
+}
+
+// Public catalog + settings (customers only receive in-stock items)
+app.get('/api/catalog', (req, res) => {
+  const user = getAuthenticatedUser(req);
+  const showAll = req.query.include_oos === '1' && user?.role === 'owner';
+  const rows = showAll
+    ? db.prepare('SELECT * FROM vegetables ORDER BY sort_order ASC, id ASC').all()
+    : db.prepare('SELECT * FROM vegetables WHERE in_stock = 1 ORDER BY sort_order ASC, id ASC').all();
   res.json({
-    vegetables,
+    vegetables: rows.map(formatProductRow),
     settings: getPublicSettings(),
   });
+});
+
+// Mobile Number + OTP Authentication
+app.post('/api/auth/request-otp', (req, res) => {
+  const phone = normalizePhone(req.body?.phone);
+  if (!/^[6-9]\d{9}$/.test(phone)) {
+    return res.status(400).json({ error: 'Please enter a valid 10-digit +91 mobile number.' });
+  }
+  const code = String(Math.floor(100000 + Math.random() * 900000));
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  db.prepare(`
+    INSERT INTO otp_codes (phone, code, expires_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(phone) DO UPDATE SET code = excluded.code, expires_at = excluded.expires_at, created_at = datetime('now')
+  `).run(phone, code, expiresAt);
+
+  const isDevAuth = process.env.AUTH_MODE !== 'strict';
+  console.log(`[OTP] +91 ${phone} -> ${code}`);
+  res.json({
+    ok: true,
+    phone,
+    ...(isDevAuth ? { dev_otp: code } : {}),
+  });
+});
+
+app.post('/api/auth/verify-otp', (req, res) => {
+  const phone = normalizePhone(req.body?.phone);
+  const code = String(req.body?.otp || '').trim();
+  if (!/^[6-9]\d{9}$/.test(phone)) {
+    return res.status(400).json({ error: 'Please enter a valid 10-digit +91 mobile number.' });
+  }
+  if (!/^\d{6}$/.test(code)) {
+    return res.status(400).json({ error: 'Please enter the 6-digit OTP.' });
+  }
+
+  const record = db.prepare('SELECT * FROM otp_codes WHERE phone = ?').get(phone);
+  if (!record || record.code !== code) {
+    return res.status(401).json({ error: 'Invalid OTP. Please check and try again.' });
+  }
+  if (new Date(record.expires_at).getTime() < Date.now()) {
+    return res.status(401).json({ error: 'OTP has expired. Please request a new one.' });
+  }
+
+  db.prepare('DELETE FROM otp_codes WHERE phone = ?').run(phone);
+  const role = isOwnerPhone(phone) ? 'owner' : 'customer';
+  const token = signUserToken({ phone, role });
+  const cookieOpts = {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production' && process.env.COOKIE_SECURE === 'true',
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  };
+  res.cookie(AUTH_COOKIE_NAME, token, cookieOpts);
+  if (role === 'owner') {
+    res.cookie(COOKIE_NAME, token, cookieOpts);
+  } else {
+    res.clearCookie(COOKIE_NAME);
+  }
+
+  res.json({ ok: true, user: { phone, role }, token });
+});
+
+app.get('/api/auth/me', (req, res) => {
+  const user = getAuthenticatedUser(req);
+  if (!user) return res.json({ authenticated: false, user: null });
+  res.json({ authenticated: true, user });
+});
+
+app.post('/api/auth/logout', (_req, res) => {
+  res.clearCookie(AUTH_COOKIE_NAME);
+  res.clearCookie(COOKIE_NAME);
+  res.json({ ok: true });
 });
 
 // Create customer order (Checkout)
 app.post('/api/orders', (req, res) => {
   try {
+    const currentSettings = getPublicSettings();
+    if (!currentSettings.store_open) {
+      return res.status(400).json({ error: 'Store is currently closed for orders. Please check back later.' });
+    }
     const body = req.body || {};
     const cleanName = String(body.name ?? body.customer_name ?? '').trim();
     const cleanPhone = String(body.phone || '').replace(/\D/g, '').slice(-10);
@@ -168,6 +281,11 @@ app.post('/api/orders', (req, res) => {
     const cleanPayment = rawPay === 'UPI' ? 'UPI' : 'COD';
     const items = body.items;
 
+    const allowedSlots = new Set([
+      ...VALID_SLOTS,
+      ...(Array.isArray(currentSettings.delivery_slots) ? currentSettings.delivery_slots : []),
+    ]);
+
     if (cleanName.length < 2) {
       return res.status(400).json({ error: 'Please enter your name.' });
     }
@@ -177,7 +295,7 @@ app.post('/api/orders', (req, res) => {
     if (cleanAddress.length < 5) {
       return res.status(400).json({ error: 'Please enter your delivery address.' });
     }
-    if (!VALID_SLOTS.has(cleanSlot)) {
+    if (!cleanSlot || !allowedSlots.has(cleanSlot)) {
       return res.status(400).json({ error: 'Please select a valid delivery slot.' });
     }
     if (!Array.isArray(items) || items.length === 0) {
@@ -374,16 +492,13 @@ app.post('/api/admin/logout', (_req, res) => {
 app.get('/api/admin/me', (req, res) => {
   const headerPin = req.headers['x-admin-pin'];
   if (headerPin && verifyPinValue(headerPin)) {
-    return res.json({ authenticated: true });
+    return res.json({ authenticated: true, role: 'owner' });
   }
-  const token = req.cookies?.[COOKIE_NAME];
-  if (!token) return res.json({ authenticated: false });
-  try {
-    verifyAdminToken(token);
-    return res.json({ authenticated: true });
-  } catch {
+  const user = getAuthenticatedUser(req);
+  if (!user || user.role !== 'owner') {
     return res.json({ authenticated: false });
   }
+  return res.json({ authenticated: true, role: 'owner', phone: user.phone });
 });
 
 // Admin Orders (joined with customer details & items, filterable by order_status & locality)
@@ -461,7 +576,7 @@ app.patch('/api/admin/orders/:id', requireAdmin, handleUpdateOrder);
 app.patch('/api/admin/orders/:id/status', requireAdmin, handleUpdateOrder);
 
 // Admin Products / Vegetables
-app.patch('/api/admin/products/:id', requireAdmin, (req, res) => {
+function handleUpdateProduct(req, res) {
   const id = Number(req.params.id);
   const existing = db.prepare('SELECT * FROM vegetables WHERE id = ?').get(id);
   if (!existing) {
@@ -486,26 +601,46 @@ app.patch('/api/admin/products/:id', requireAdmin, (req, res) => {
     rawPrice !== undefined ? Math.max(1, Math.round(Number(rawPrice))) : existing.price_per_kg;
   const nextInStock =
     body.in_stock !== undefined ? (body.in_stock ? 1 : 0) : existing.in_stock;
+  const nextImageUrl =
+    body.image_url !== undefined ? String(body.image_url).trim() : existing.image_url;
+  const nextPackWeights =
+    body.pack_weights !== undefined
+      ? serializePackWeights(body.pack_weights)
+      : existing.pack_weights || JSON.stringify(['250g', '500g', '1kg']);
 
   db.prepare(`
     UPDATE vegetables
-    SET name = ?, local_name = ?, name_ta = ?, category = ?, price_per_kg = ?, in_stock = ?, updated_at = datetime('now')
+    SET name = ?, local_name = ?, name_ta = ?, category = ?, price_per_kg = ?, in_stock = ?, image_url = ?, pack_weights = ?, updated_at = datetime('now')
     WHERE id = ?
-  `).run(nextName, nextLocalName, nextNameTa, nextCategory, nextPrice, nextInStock, id);
+  `).run(
+    nextName,
+    nextLocalName,
+    nextNameTa,
+    nextCategory,
+    nextPrice,
+    nextInStock,
+    nextImageUrl,
+    nextPackWeights,
+    id
+  );
 
-  const product = db.prepare('SELECT * FROM vegetables WHERE id = ?').get(id);
+  const product = formatProductRow(db.prepare('SELECT * FROM vegetables WHERE id = ?').get(id));
   res.json({ product });
-});
+}
 
-app.get('/api/admin/vegetables', requireAdmin, (_req, res) => {
+app.patch('/api/admin/products/:id', requireOwner, handleUpdateProduct);
+app.put('/api/admin/products/:id', requireOwner, handleUpdateProduct);
+
+app.get('/api/admin/vegetables', requireOwner, (_req, res) => {
   const vegetables = db
     .prepare('SELECT * FROM vegetables ORDER BY sort_order ASC, id ASC')
-    .all();
+    .all()
+    .map(formatProductRow);
   res.json({ vegetables });
 });
 
-app.post('/api/admin/vegetables', requireAdmin, (req, res) => {
-  const { name, local_name, category, price_per_kg, in_stock, emoji, image_url } = req.body || {};
+app.post('/api/admin/vegetables', requireOwner, (req, res) => {
+  const { name, local_name, name_ta, category, price_per_kg, in_stock, emoji, image_url, pack_weights } = req.body || {};
   const cleanName = String(name || '').trim();
   const cleanCategory = VALID_CATEGORIES.has(category) ? category : 'Daily Essentials';
   const price = Math.max(1, Math.round(Number(price_per_kg || 0)));
@@ -517,21 +652,25 @@ app.post('/api/admin/vegetables', requireAdmin, (req, res) => {
   const maxSort = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM vegetables').get().m;
   const info = db
     .prepare(`
-      INSERT INTO vegetables (name, local_name, category, price_per_kg, in_stock, emoji, image_url, sort_order)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO vegetables (name, local_name, name_ta, category, price_per_kg, in_stock, emoji, image_url, pack_weights, sort_order)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
     .run(
       cleanName,
       String(local_name || '').trim(),
+      String(name_ta || '').trim(),
       cleanCategory,
       price,
       in_stock === false || in_stock === 0 ? 0 : 1,
       String(emoji || '').trim(),
       String(image_url || '').trim(),
+      serializePackWeights(pack_weights),
       maxSort + 1
     );
 
-  const created = db.prepare('SELECT * FROM vegetables WHERE id = ?').get(info.lastInsertRowid);
+  const created = formatProductRow(
+    db.prepare('SELECT * FROM vegetables WHERE id = ?').get(info.lastInsertRowid)
+  );
   res.status(201).json({ vegetable: created });
 });
 
@@ -619,9 +758,12 @@ app.get('/api/admin/settings', requireAdmin, (_req, res) => {
   res.json({ settings: getPublicSettings() });
 });
 
-app.put('/api/admin/settings', requireAdmin, (req, res) => {
+app.put('/api/admin/settings', requireOwner, (req, res) => {
   const {
     store_name,
+    store_open,
+    announcement_banner,
+    delivery_slots,
     owner_whatsapp,
     upi_id,
     free_delivery_threshold,
@@ -631,7 +773,15 @@ app.put('/api/admin/settings', requireAdmin, (req, res) => {
     new_pin,
   } = req.body || {};
 
-  if (store_name !== undefined) setSetting('store_name', String(store_name).trim() || 'Apna Mandi Fresh');
+  if (store_name !== undefined) setSetting('store_name', String(store_name).trim() || 'Azeez Mart');
+  if (store_open !== undefined) setSetting('store_open', Boolean(store_open));
+  if (announcement_banner !== undefined) {
+    setSetting('announcement_banner', String(announcement_banner).trim());
+  }
+  if (Array.isArray(delivery_slots)) {
+    const cleanSlots = delivery_slots.map((s) => String(s).trim()).filter(Boolean);
+    if (cleanSlots.length > 0) setSetting('delivery_slots', cleanSlots);
+  }
   if (owner_whatsapp !== undefined) setSetting('owner_whatsapp', String(owner_whatsapp).replace(/\D/g, ''));
   if (upi_id !== undefined) setSetting('upi_id', String(upi_id).trim());
   if (free_delivery_threshold !== undefined) setSetting('free_delivery_threshold', Math.max(0, Number(free_delivery_threshold)));

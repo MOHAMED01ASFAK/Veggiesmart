@@ -88,18 +88,51 @@ export function buildWhatsAppReceiptUrl({ ownerWhatsapp, storeName, order }) {
 }
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+const AUTH_STORAGE_KEY = 'hv_auth';
+
+export function getAuthSession() {
+  try {
+    const raw = localStorage.getItem(AUTH_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.phone || !parsed?.role || !parsed?.token) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthSession(session) {
+  if (!session?.phone || !session?.role || !session?.token) return;
+  localStorage.setItem(
+    AUTH_STORAGE_KEY,
+    JSON.stringify({
+      phone: session.phone,
+      role: session.role,
+      token: session.token,
+    })
+  );
+  localStorage.setItem('hv_customer_phone', session.phone);
+}
+
+export function clearAuthSession() {
+  localStorage.removeItem(AUTH_STORAGE_KEY);
+}
 
 export async function apiFetch(url, options = {}) {
   const targetUrl = url.startsWith('http') ? url : `${API_BASE}${url}`;
+  const session = getAuthSession();
+  const authHeaders = session?.token ? { Authorization: `Bearer ${session.token}` } : {};
   let res;
   try {
     res = await fetch(targetUrl, {
       credentials: 'include',
+      ...options,
       headers: {
         'Content-Type': 'application/json',
+        ...authHeaders,
         ...(options.headers || {}),
       },
-      ...options,
     });
   } catch {
     throw new Error(
