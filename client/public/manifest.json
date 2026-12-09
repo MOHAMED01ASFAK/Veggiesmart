@@ -1,0 +1,25 @@
+{
+  "name": "Azeez Mart",
+  "short_name": "Azeez Mart",
+  "description": "Azeez Mart Periyakulam — Fresh 5 AM mandi vegetables delivered to your doorstep.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#FFFBEB",
+  "theme_color": "#059669",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

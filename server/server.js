@@ -1,0 +1,697 @@
+import bcrypt from 'bcryptjs';
+import cookieParser from 'cookie-parser';
+import cors from 'cors';
+import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  COOKIE_NAME,
+  requireAdmin,
+  signAdminToken,
+  verifyAdminToken,
+  verifyPinValue,
+} from './auth.js';
+import db, { closeDb, getPublicSettings, runTransaction, setSetting } from './db.js';
+import { seedDatabase } from './seed.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+for (const envFile of [path.join(__dirname, '.env'), path.resolve(__dirname, '../.env')]) {
+  if (fs.existsSync(envFile) && typeof process.loadEnvFile === 'function') {
+    process.loadEnvFile(envFile);
+  }
+}
+const PORT = Number(process.env.PORT || 3001);
+const CLIENT_DIST = path.resolve(__dirname, '../client/dist');
+
+const VALID_CATEGORIES = new Set([
+  'Vegetables',
+  'Fruits',
+  'Greens / Keerai',
+  'Exotic',
+  'Flowers',
+  'Grocery',
+  'Dairy',
+  'Daily Essentials',
+  'Leafy Greens',
+  'Root Vegetables',
+  'Gourds & Beans',
+  'Organic/Seasonal',
+]);
+
+const VALID_ORDER_STATUSES = new Set([
+  'Pending',
+  'Ordered',
+  'Confirmed',
+  'Packed',
+  'Shipped',
+  'Out for Delivery',
+  'Delivered',
+  'Cancelled',
+]);
+
+const VALID_PAYMENT_STATUSES = new Set(['Pending', 'Paid']);
+
+const VALID_SLOTS = new Set([
+  'Morning 7 AM – 10 AM',
+  'Evening 5 PM – 8 PM',
+  'Morning 7:00 AM - 10:00 AM',
+  'Evening 5:00 PM - 8:00 PM',
+  'Morning 7–10 AM',
+  'Evening 5–8 PM',
+]);
+
+// Ensure DB has initial 44 vegetables & settings on boot
+seedDatabase({ force: false });
+
+const app = express();
+app.use(express.json({ limit: '512kb' }));
+app.use(cookieParser());
+const allowedOrigins = process.env.CLIENT_ORIGIN
+  ? process.env.CLIENT_ORIGIN.split(',').map((s) => s.trim()).filter(Boolean)
+  : null;
+
+app.use(
+  cors({
+    origin: allowedOrigins ? allowedOrigins : true,
+    credentials: true,
+  })
+);
+
+function generateNextOrderNumber() {
+  const row = db
+    .prepare("SELECT COALESCE(MAX(id), 0) AS max_id FROM orders")
+    .get();
+  return `HV-${1001 + Number(row?.max_id || 0)}`;
+}
+
+function attachOrderItems(orders) {
+  if (!orders.length) return [];
+  const stmt = db.prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC');
+  return orders.map((order) => ({
+    ...order,
+    items: stmt.all(order.id),
+  }));
+}
+
+async function sendTelegramOrderAlert(order) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  const chatId = process.env.TELEGRAM_CHAT_ID;
+  if (!token || !chatId) return;
+
+  try {
+    const itemLines = (order.items || [])
+      .map(
+        (it) =>
+          `• ${it.product_name} (${it.weight_grams >= 1000 ? `${it.weight_grams / 1000}kg` : `${it.weight_grams}g`}) x ${it.quantity} = ₹${it.subtotal}`
+      )
+      .join('\n');
+
+    const text = [
+      `🛒 *New Order: ${order.order_number}*`,
+      `👤 ${order.customer_name} (${order.phone})`,
+      `📍 ${order.address}${order.landmark ? `, ${order.landmark}` : ''}`,
+      `🕒 ${order.delivery_slot}`,
+      `💳 ${order.payment_method} (${order.payment_status})`,
+      '',
+      itemLines,
+      '',
+      `💰 *Total: ₹${order.total_amount}*`,
+    ].join('\n');
+
+    await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text,
+        parse_mode: 'Markdown',
+      }),
+    });
+  } catch {
+    // Fail silently so order creation is never blocked
+  }
+}
+
+// Health check
+app.get('/api/health', (_req, res) => {
+  try {
+    db.prepare('SELECT 1').get();
+    res.json({ status: 'ok', db: 'connected' });
+  } catch {
+    res.status(500).json({ status: 'error', db: 'disconnected' });
+  }
+});
+
+// Public catalog + settings
+app.get('/api/catalog', (_req, res) => {
+  const vegetables = db
+    .prepare('SELECT * FROM vegetables ORDER BY sort_order ASC, id ASC')
+    .all();
+  res.json({
+    vegetables,
+    settings: getPublicSettings(),
+  });
+});
+
+// Create customer order (Checkout)
+app.post('/api/orders', (req, res) => {
+  try {
+    const body = req.body || {};
+    const cleanName = String(body.name ?? body.customer_name ?? '').trim();
+    const cleanPhone = String(body.phone || '').replace(/\D/g, '').slice(-10);
+    const cleanAddress = String(body.address || '').trim();
+    const cleanLandmark = String(body.landmark || '').trim();
+    const cleanLocality = String(body.locality || '').trim() || 'Hometown';
+    const cleanSlot = String(body.delivery_slot || '').trim();
+    const rawPay = String(body.payment_method ?? body.payment_mode ?? 'COD').toUpperCase();
+    const cleanPayment = rawPay === 'UPI' ? 'UPI' : 'COD';
+    const items = body.items;
+
+    if (cleanName.length < 2) {
+      return res.status(400).json({ error: 'Please enter your name.' });
+    }
+    if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
+      return res.status(400).json({ error: 'Please enter a valid 10-digit Indian mobile number.' });
+    }
+    if (cleanAddress.length < 5) {
+      return res.status(400).json({ error: 'Please enter your delivery address.' });
+    }
+    if (!VALID_SLOTS.has(cleanSlot)) {
+      return res.status(400).json({ error: 'Please select a valid delivery slot.' });
+    }
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'Your cart is empty.' });
+    }
+
+    const settings = getPublicSettings();
+    const area = (settings.areas || []).find((a) => a.name === cleanLocality);
+    const minOrder = Number(area?.min_order ?? settings.min_order_amount ?? 50);
+    const freeAbove = Number(area?.free_above ?? settings.free_delivery_threshold ?? 199);
+    const baseFee = Number(area?.delivery_fee ?? settings.default_delivery_fee ?? 20);
+
+    const getVeg = db.prepare('SELECT * FROM vegetables WHERE id = ?');
+    const resolvedItems = [];
+    let itemsSubtotal = 0;
+
+    for (const entry of items) {
+      const productId = Number(entry.product_id ?? entry.vegetable_id);
+      const weightGrams = Number(entry.weight_grams);
+      const qty = Math.max(1, Math.min(20, Math.floor(Number(entry.quantity || 1))));
+
+      if (![250, 500, 1000, 2000].includes(weightGrams)) {
+        return res.status(400).json({ error: 'Invalid weight selection.' });
+      }
+
+      const veg = getVeg.get(productId);
+      if (!veg) {
+        return res.status(400).json({ error: 'One or more products were not found.' });
+      }
+      if (!veg.in_stock) {
+        return res.status(400).json({ error: `${veg.name} is currently out of stock.` });
+      }
+
+      const unitPrice = Math.round((veg.price_per_kg * weightGrams) / 1000);
+      const lineSubtotal = unitPrice * qty;
+      itemsSubtotal += lineSubtotal;
+
+      resolvedItems.push({
+        product_id: veg.id,
+        product_name: veg.local_name ? `${veg.name} (${veg.local_name})` : veg.name,
+        weight_grams: weightGrams,
+        quantity: qty,
+        unit_price: unitPrice,
+        subtotal: lineSubtotal,
+      });
+    }
+
+    if (itemsSubtotal < minOrder) {
+      return res.status(400).json({
+        error: `Minimum order for ${cleanLocality} is ₹${minOrder}.`,
+      });
+    }
+
+    const deliveryFee = itemsSubtotal >= freeAbove ? 0 : baseFee;
+    const totalAmount = itemsSubtotal + deliveryFee;
+
+    const upsertCustomer = db.prepare(`
+      INSERT INTO customers (name, phone, address, landmark)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(phone) DO UPDATE SET
+        name = excluded.name,
+        address = excluded.address,
+        landmark = excluded.landmark
+    `);
+    const getCustomerByPhone = db.prepare('SELECT id FROM customers WHERE phone = ?');
+    const insertOrder = db.prepare(`
+      INSERT INTO orders (
+        order_number, customer_id, customer_name, phone, address, landmark, locality,
+        delivery_slot, payment_method, payment_status, order_status,
+        subtotal, delivery_fee, total_amount
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', 'Pending', ?, ?, ?)
+    `);
+    const insertItem = db.prepare(`
+      INSERT INTO order_items (
+        order_id, product_id, product_name, weight_grams, quantity, unit_price, subtotal
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    let insertedOrderId;
+    let orderNumber;
+
+    runTransaction(() => {
+      upsertCustomer.run(cleanName, cleanPhone, cleanAddress, cleanLandmark);
+      const customerRow = getCustomerByPhone.get(cleanPhone);
+      orderNumber = generateNextOrderNumber();
+
+      const info = insertOrder.run(
+        orderNumber,
+        customerRow.id,
+        cleanName,
+        cleanPhone,
+        cleanAddress,
+        cleanLandmark,
+        cleanLocality,
+        cleanSlot,
+        cleanPayment,
+        itemsSubtotal,
+        deliveryFee,
+        totalAmount
+      );
+      insertedOrderId = Number(info.lastInsertRowid);
+
+      for (const item of resolvedItems) {
+        insertItem.run(
+          insertedOrderId,
+          item.product_id,
+          item.product_name,
+          item.weight_grams,
+          item.quantity,
+          item.unit_price,
+          item.subtotal
+        );
+      }
+    });
+
+    const created = attachOrderItems([
+      db.prepare('SELECT * FROM orders WHERE id = ?').get(insertedOrderId),
+    ])[0];
+
+    // Fire-and-forget Telegram notification
+    sendTelegramOrderAlert(created);
+
+    res.status(201).json({
+      order_number: created.order_number,
+      order: created,
+    });
+  } catch (err) {
+    console.error('Order creation error:', err);
+    res.status(500).json({ error: 'Failed to place order. Please try again.' });
+  }
+});
+
+// Track orders by customer phone (or order_number)
+app.get('/api/orders/track/:phone', (req, res) => {
+  const param = String(req.params.phone || '').trim();
+  const digits = param.replace(/\D/g, '');
+  let orders = [];
+
+  if (!param.toUpperCase().startsWith('HV-') && digits.length >= 10) {
+    const normalizedPhone = digits.slice(-10);
+    orders = db
+      .prepare('SELECT * FROM orders WHERE phone = ? ORDER BY created_at DESC, id DESC LIMIT 25')
+      .all(normalizedPhone);
+  } else {
+    orders = db
+      .prepare('SELECT * FROM orders WHERE UPPER(order_number) = UPPER(?) ORDER BY id DESC')
+      .all(param);
+  }
+  res.json({ orders: attachOrderItems(orders) });
+});
+
+// Track order query-param alias (?q=...)
+app.get('/api/orders/track', (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (!q) {
+    return res.status(400).json({ error: 'Enter an Order Number or 10-digit mobile number.' });
+  }
+  const digits = q.replace(/\D/g, '');
+  let orders = [];
+  if (!q.toUpperCase().startsWith('HV-') && digits.length >= 10) {
+    const normalizedPhone = digits.slice(-10);
+    orders = db
+      .prepare('SELECT * FROM orders WHERE phone = ? ORDER BY created_at DESC, id DESC LIMIT 25')
+      .all(normalizedPhone);
+  } else {
+    orders = db
+      .prepare('SELECT * FROM orders WHERE UPPER(order_number) = UPPER(?) ORDER BY id DESC')
+      .all(q);
+  }
+  res.json({ orders: attachOrderItems(orders) });
+});
+
+// Admin Auth
+app.post('/api/admin/login', (req, res) => {
+  const pin = String(req.body?.pin || '').trim();
+  if (!verifyPinValue(pin)) {
+    return res.status(401).json({ error: 'Invalid Admin PIN.' });
+  }
+  const token = signAdminToken();
+  res.cookie(COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production' && process.env.COOKIE_SECURE === 'true',
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  });
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/logout', (_req, res) => {
+  res.clearCookie(COOKIE_NAME);
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/me', (req, res) => {
+  const headerPin = req.headers['x-admin-pin'];
+  if (headerPin && verifyPinValue(headerPin)) {
+    return res.json({ authenticated: true });
+  }
+  const token = req.cookies?.[COOKIE_NAME];
+  if (!token) return res.json({ authenticated: false });
+  try {
+    verifyAdminToken(token);
+    return res.json({ authenticated: true });
+  } catch {
+    return res.json({ authenticated: false });
+  }
+});
+
+// Admin Orders (joined with customer details & items, filterable by order_status & locality)
+app.get('/api/admin/orders', requireAdmin, (req, res) => {
+  const status = String(req.query.order_status ?? req.query.status ?? '').trim();
+  const locality = String(req.query.locality || '').trim();
+  const conditions = [];
+  const params = [];
+
+  if (status && VALID_ORDER_STATUSES.has(status)) {
+    conditions.push('o.order_status = ?');
+    params.push(status);
+  }
+  if (locality) {
+    conditions.push('o.locality = ?');
+    params.push(locality);
+  }
+
+  const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+  const orders = db
+    .prepare(`
+      SELECT o.*, c.name AS customer_account_name, c.landmark AS customer_landmark
+      FROM orders o
+      LEFT JOIN customers c ON o.customer_id = c.id
+      ${whereClause}
+      ORDER BY o.created_at DESC, o.id DESC
+      LIMIT 150
+    `)
+    .all(...params);
+  res.json({ orders: attachOrderItems(orders) });
+});
+
+function handleUpdateOrder(req, res) {
+  const idOrNumber = String(req.params.id || '').trim();
+  const body = req.body || {};
+  const nextOrderStatus = body.order_status ?? body.status;
+  const nextPaymentStatus = body.payment_status;
+
+  if (nextOrderStatus !== undefined && !VALID_ORDER_STATUSES.has(String(nextOrderStatus))) {
+    return res.status(400).json({ error: 'Invalid order_status.' });
+  }
+  if (nextPaymentStatus !== undefined && !VALID_PAYMENT_STATUSES.has(String(nextPaymentStatus))) {
+    return res.status(400).json({ error: 'Invalid payment_status.' });
+  }
+  if (nextOrderStatus === undefined && nextPaymentStatus === undefined) {
+    return res.status(400).json({ error: 'Provide order_status or payment_status to update.' });
+  }
+
+  const existing = /^\d+$/.test(idOrNumber)
+    ? db.prepare('SELECT * FROM orders WHERE id = ?').get(Number(idOrNumber))
+    : db.prepare('SELECT * FROM orders WHERE UPPER(order_number) = UPPER(?)').get(idOrNumber);
+
+  if (!existing) {
+    return res.status(404).json({ error: 'Order not found.' });
+  }
+
+  const finalOrderStatus = nextOrderStatus !== undefined ? String(nextOrderStatus) : existing.order_status;
+  const finalPaymentStatus =
+    nextPaymentStatus !== undefined ? String(nextPaymentStatus) : existing.payment_status;
+
+  db.prepare(`
+    UPDATE orders
+    SET order_status = ?, payment_status = ?, updated_at = datetime('now')
+    WHERE id = ?
+  `).run(finalOrderStatus, finalPaymentStatus, existing.id);
+
+  const updated = attachOrderItems([
+    db.prepare('SELECT * FROM orders WHERE id = ?').get(existing.id),
+  ])[0];
+
+  res.json({ order: updated });
+}
+
+app.patch('/api/admin/orders/:id', requireAdmin, handleUpdateOrder);
+app.patch('/api/admin/orders/:id/status', requireAdmin, handleUpdateOrder);
+
+// Admin Products / Vegetables
+app.patch('/api/admin/products/:id', requireAdmin, (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM vegetables WHERE id = ?').get(id);
+  if (!existing) {
+    return res.status(404).json({ error: 'Product not found.' });
+  }
+
+  const body = req.body || {};
+  const rawPrice = body.price ?? body.price_per_kg;
+  const nextName =
+    body.name !== undefined && String(body.name).trim()
+      ? String(body.name).trim()
+      : existing.name;
+  const nextLocalName =
+    body.local_name !== undefined ? String(body.local_name).trim() : existing.local_name;
+  const nextNameTa =
+    body.name_ta !== undefined ? String(body.name_ta).trim() : existing.name_ta;
+  const nextCategory =
+    body.category !== undefined && VALID_CATEGORIES.has(body.category)
+      ? body.category
+      : existing.category;
+  const nextPrice =
+    rawPrice !== undefined ? Math.max(1, Math.round(Number(rawPrice))) : existing.price_per_kg;
+  const nextInStock =
+    body.in_stock !== undefined ? (body.in_stock ? 1 : 0) : existing.in_stock;
+
+  db.prepare(`
+    UPDATE vegetables
+    SET name = ?, local_name = ?, name_ta = ?, category = ?, price_per_kg = ?, in_stock = ?, updated_at = datetime('now')
+    WHERE id = ?
+  `).run(nextName, nextLocalName, nextNameTa, nextCategory, nextPrice, nextInStock, id);
+
+  const product = db.prepare('SELECT * FROM vegetables WHERE id = ?').get(id);
+  res.json({ product });
+});
+
+app.get('/api/admin/vegetables', requireAdmin, (_req, res) => {
+  const vegetables = db
+    .prepare('SELECT * FROM vegetables ORDER BY sort_order ASC, id ASC')
+    .all();
+  res.json({ vegetables });
+});
+
+app.post('/api/admin/vegetables', requireAdmin, (req, res) => {
+  const { name, local_name, category, price_per_kg, in_stock, emoji, image_url } = req.body || {};
+  const cleanName = String(name || '').trim();
+  const cleanCategory = VALID_CATEGORIES.has(category) ? category : 'Daily Essentials';
+  const price = Math.max(1, Math.round(Number(price_per_kg || 0)));
+
+  if (!cleanName || !price) {
+    return res.status(400).json({ error: 'Name and valid price per kg are required.' });
+  }
+
+  const maxSort = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM vegetables').get().m;
+  const info = db
+    .prepare(`
+      INSERT INTO vegetables (name, local_name, category, price_per_kg, in_stock, emoji, image_url, sort_order)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `)
+    .run(
+      cleanName,
+      String(local_name || '').trim(),
+      cleanCategory,
+      price,
+      in_stock === false || in_stock === 0 ? 0 : 1,
+      String(emoji || '').trim(),
+      String(image_url || '').trim(),
+      maxSort + 1
+    );
+
+  const created = db.prepare('SELECT * FROM vegetables WHERE id = ?').get(info.lastInsertRowid);
+  res.status(201).json({ vegetable: created });
+});
+
+app.patch('/api/admin/vegetables/bulk', requireAdmin, (req, res) => {
+  const updates = req.body?.updates;
+  if (!Array.isArray(updates) || updates.length === 0) {
+    return res.status(400).json({ error: 'No updates provided.' });
+  }
+  const stmt = db.prepare(`
+    UPDATE vegetables
+    SET price_per_kg = ?, in_stock = ?, updated_at = datetime('now')
+    WHERE id = ?
+  `);
+  runTransaction(() => {
+    for (const row of updates) {
+      const price = Math.max(1, Math.round(Number(row.price_per_kg)));
+      const inStock = row.in_stock ? 1 : 0;
+      stmt.run(price, inStock, Number(row.id));
+    }
+  });
+  const vegetables = db
+    .prepare('SELECT * FROM vegetables ORDER BY sort_order ASC, id ASC')
+    .all();
+  res.json({ vegetables });
+});
+
+app.delete('/api/admin/vegetables/:id', requireAdmin, (req, res) => {
+  db.prepare('DELETE FROM vegetables WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+// B2B Bulk Orders
+app.post('/api/b2b/orders', (req, res) => {
+  const { business_name, phone, locality, items, recurring_daily, notes } = req.body || {};
+  const cleanBiz = String(business_name || '').trim();
+  const cleanPhone = String(phone || '').replace(/\D/g, '').slice(-10);
+  const cleanLocality = String(locality || '').trim() || 'Periyakulam Town';
+
+  if (cleanBiz.length < 2) {
+    return res.status(400).json({ error: 'Please enter your hotel/business name.' });
+  }
+  if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
+    return res.status(400).json({ error: 'Please enter a valid 10-digit mobile number.' });
+  }
+  if (!Array.isArray(items) || items.length === 0) {
+    return res.status(400).json({ error: 'Please add at least one bulk item.' });
+  }
+
+  const info = db
+    .prepare(`
+      INSERT INTO b2b_orders (business_name, phone, locality, items_json, recurring_daily, notes)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `)
+    .run(
+      cleanBiz,
+      cleanPhone,
+      cleanLocality,
+      JSON.stringify(items),
+      recurring_daily ? 1 : 0,
+      String(notes || '').trim()
+    );
+
+  const created = db.prepare('SELECT * FROM b2b_orders WHERE id = ?').get(info.lastInsertRowid);
+  res.status(201).json({ b2b_order: created });
+});
+
+app.get('/api/admin/b2b-orders', requireAdmin, (_req, res) => {
+  const rows = db.prepare('SELECT * FROM b2b_orders ORDER BY created_at DESC, id DESC LIMIT 100').all();
+  res.json({
+    b2b_orders: rows.map((r) => ({
+      ...r,
+      items: (() => {
+        try {
+          return JSON.parse(r.items_json || '[]');
+        } catch {
+          return [];
+        }
+      })(),
+    })),
+  });
+});
+
+// Admin Settings
+app.get('/api/admin/settings', requireAdmin, (_req, res) => {
+  res.json({ settings: getPublicSettings() });
+});
+
+app.put('/api/admin/settings', requireAdmin, (req, res) => {
+  const {
+    store_name,
+    owner_whatsapp,
+    upi_id,
+    free_delivery_threshold,
+    default_delivery_fee,
+    min_order_amount,
+    areas,
+    new_pin,
+  } = req.body || {};
+
+  if (store_name !== undefined) setSetting('store_name', String(store_name).trim() || 'Apna Mandi Fresh');
+  if (owner_whatsapp !== undefined) setSetting('owner_whatsapp', String(owner_whatsapp).replace(/\D/g, ''));
+  if (upi_id !== undefined) setSetting('upi_id', String(upi_id).trim());
+  if (free_delivery_threshold !== undefined) setSetting('free_delivery_threshold', Math.max(0, Number(free_delivery_threshold)));
+  if (default_delivery_fee !== undefined) setSetting('default_delivery_fee', Math.max(0, Number(default_delivery_fee)));
+  if (min_order_amount !== undefined) setSetting('min_order_amount', Math.max(0, Number(min_order_amount)));
+  if (Array.isArray(areas)) setSetting('areas', areas);
+  if (new_pin && String(new_pin).trim().length >= 4) {
+    setSetting('admin_pin_hash', bcrypt.hashSync(String(new_pin).trim(), 10));
+  }
+
+  res.json({ settings: getPublicSettings() });
+});
+
+// Serve static frontend in production
+if (fs.existsSync(CLIENT_DIST)) {
+  app.use(
+    '/.well-known',
+    express.static(path.join(CLIENT_DIST, '.well-known'), {
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('.json')) {
+          res.setHeader('Content-Type', 'application/json');
+        }
+      },
+    })
+  );
+
+  app.use(
+    express.static(CLIENT_DIST, {
+      maxAge: '7d',
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('sw.js') || filePath.endsWith('index.html')) {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
+      },
+    })
+  );
+
+  app.get('*', (req, res) => {
+    if (req.path.startsWith('/api/')) {
+      return res.status(404).json({ error: 'Not found' });
+    }
+    res.sendFile(path.join(CLIENT_DIST, 'index.html'));
+  });
+}
+
+const server = app.listen(PORT, () => {
+  console.log(`Hometown Veggies server running on http://localhost:${PORT}`);
+});
+
+function gracefulShutdown(signal) {
+  console.log(`Received ${signal}, shutting down gracefully...`);
+  server.close(() => {
+    closeDb();
+    process.exit(0);
+  });
+  setTimeout(() => {
+    closeDb();
+    process.exit(1);
+  }, 5000).unref();
+}
+
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
