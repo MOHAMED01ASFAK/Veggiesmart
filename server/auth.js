@@ -14,7 +14,7 @@ export function normalizePhone(raw) {
 }
 
 export function getOwnerPhoneNumbers() {
-  const raw = process.env.OWNER_PHONE_NUMBERS || '9876543210';
+  const raw = process.env.OWNER_PHONE_NUMBERS || '9025519125';
   return new Set(
     raw
       .split(',')
