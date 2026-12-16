@@ -22,26 +22,39 @@ export default function StoreFooter({ storeName, whatsappUrl, onNavigate }) {
 
       <div class="mx-auto max-w-7xl px-4 sm:px-8">
         <div class="grid grid-cols-1 gap-8 border-b border-white/15 pb-10 md:grid-cols-12">
-          {/* Brand Info */}
-          <div class="space-y-4 md:col-span-5">
+          {/* Brand & Proprietor Info */}
+          <div class="space-y-3 md:col-span-5">
             <div class="flex items-center gap-3">
               <AzeezLogo variant="green" className="h-11 w-11 shadow" />
-              <span class="font-display text-2xl font-bold tracking-tight text-white">
-                {(storeName || 'AZEEZ MART').toUpperCase()}
-              </span>
+              <div>
+                <span class="block font-display text-2xl font-bold leading-none tracking-tight text-white">
+                  {(storeName || 'AZEEZ MART').toUpperCase()}
+                </span>
+                <span class="text-xs font-medium text-emerald-200">
+                  Periyakulam Fresh Vegetables (20+ years of trusted service)
+                </span>
+              </div>
             </div>
             <p class="max-w-sm text-sm leading-relaxed text-emerald-100">
-              Your neighborhood Periyakulam vegetable store. Freshness picked every morning and
-              delivered straight to your doorstep.
+              Store: Azeez Mart — Periyakulam Fresh Vegetables (20+ years of trusted service)
             </p>
-            <div class="pt-1">
+            <p class="text-sm font-semibold text-azeez-gold">
+              Proprietor: Mohamed Ashfag
+            </p>
+            <div class="flex flex-wrap items-center gap-2.5 pt-1">
               <a
-                href={whatsappUrl}
+                href="tel:+919025519125"
+                class="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/10 px-4 py-2 font-display text-xs font-bold text-white transition hover:bg-white/20 sm:text-sm"
+              >
+                <span>📞</span> +91 9025519125
+              </a>
+              <a
+                href={whatsappUrl || 'https://wa.me/919025519125'}
                 target="_blank"
                 rel="noopener noreferrer"
-                class="inline-flex items-center gap-2 rounded-full bg-azeez-gold px-5 py-2.5 font-display text-sm font-bold text-azeez-green transition hover:brightness-105"
+                class="inline-flex items-center gap-2 rounded-full bg-azeez-gold px-5 py-2 font-display text-xs font-bold text-azeez-green transition hover:brightness-105 sm:text-sm"
               >
-                <span>💬</span> Order on WhatsApp
+                <span>💬</span> WhatsApp Store
               </a>
             </div>
           </div>
@@ -87,7 +100,7 @@ export default function StoreFooter({ storeName, whatsappUrl, onNavigate }) {
             <h4 class="font-display text-lg font-bold text-azeez-gold">Store &amp; Delivery Info</h4>
             <p>📍 {MARKETING_CONFIG.storeLocation}</p>
             <p>⏰ {MARKETING_CONFIG.storeHours}</p>
-            <p>🚚 Morning &amp; Evening Doorstep Slots</p>
+            <p>🚚 Morning, Midday &amp; Evening Doorstep Slots</p>
             <div class="flex flex-wrap gap-3 pt-2 text-xs text-emerald-200">
               <button
                 type="button"
@@ -115,7 +128,9 @@ export default function StoreFooter({ storeName, whatsappUrl, onNavigate }) {
         </div>
 
         <div class="flex flex-col items-center justify-between gap-3 pt-6 text-xs text-emerald-200 sm:flex-row">
-          <p>© 2026 {storeName || 'Azeez Mart'} • Periyakulam, Theni. All rights reserved.</p>
+          <p>
+            © 2026 {storeName || 'Azeez Mart'} • Proprietor: Mohamed Ashfag • Periyakulam, Theni.
+          </p>
           <p>Grown with care • Delivered with love 🌱</p>
         </div>
       </div>

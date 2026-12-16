@@ -136,7 +136,7 @@ function formatWhatsAppOrderBill(order, storeName = 'Azeez Mart') {
 async function sendWhatsAppCloudAlert(billText) {
   const token = process.env.WHATSAPP_TOKEN;
   const phoneId = process.env.WHATSAPP_PHONE_ID;
-  const ownerWhatsapp = String(process.env.OWNER_WHATSAPP || '').replace(/\D/g, '');
+  const ownerWhatsapp = String(process.env.OWNER_WHATSAPP || '919025519125').replace(/\D/g, '');
   if (!token || !phoneId || !ownerWhatsapp) return;
 
   const target = ownerWhatsapp.length === 10 ? `91${ownerWhatsapp}` : ownerWhatsapp;

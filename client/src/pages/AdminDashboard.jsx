@@ -89,6 +89,28 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
   const [newPin, setNewPin] = useState('');
   const [toast, setToast] = useState('');
   const [unreadOrders, setUnreadOrders] = useState(0);
+  const [alertsEnabled, setAlertsEnabled] = useState(
+    () => typeof Notification !== 'undefined' && Notification.permission === 'granted'
+  );
+
+  async function enableSoundAndPushAlerts() {
+    playOrderChime();
+    let granted = false;
+    if (typeof Notification !== 'undefined') {
+      if (Notification.permission === 'granted') {
+        granted = true;
+      } else if (Notification.permission !== 'denied') {
+        const perm = await Notification.requestPermission().catch(() => 'denied');
+        granted = perm === 'granted';
+      }
+    }
+    setAlertsEnabled(true);
+    showToast(
+      granted
+        ? 'Sound & Push Alerts enabled for new orders!'
+        : 'Sound alerts unlocked for this dashboard tab!'
+    );
+  }
 
   function showToast(msg) {
     setToast(msg);
@@ -152,6 +174,16 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
         setUnreadOrders((c) => c + 1);
         playOrderChime();
         showToast(`New Order ${order.order_number} from ${order.customer_name} (₹${order.total_amount})`);
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          try {
+            new Notification(`New Azeez Mart Order ${order.order_number}`, {
+              body: `${order.customer_name} (${order.locality}) • ₹${order.total_amount} (${order.payment_method})`,
+              icon: '/icons/icon-192.png',
+            });
+          } catch {
+            // ignore notification errors on unsupported browsers
+          }
+        }
       } catch {
         // ignore malformed SSE payload
       }
@@ -433,12 +465,23 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
       <header class="sticky top-0 z-30 border-b border-slate-200 bg-green-800 text-white">
         <div class="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
           <div class="flex items-center gap-2">
-            <h1 class="text-base font-extrabold">Ashfag • Owner Dashboard</h1>
+            <h1 class="text-base font-extrabold">Mohamed Ashfag • Owner Dashboard</h1>
             <span class="hidden rounded-full bg-green-900/50 px-2.5 py-0.5 text-[11px] font-medium text-green-100 sm:inline">
               WhatsApp: +91 9025519125
             </span>
           </div>
           <div class="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={enableSoundAndPushAlerts}
+              class={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${
+                alertsEnabled
+                  ? 'bg-amber-400 text-slate-900 hover:bg-amber-300'
+                  : 'bg-green-900/60 text-green-100 hover:bg-green-900'
+              }`}
+            >
+              {alertsEnabled ? '🔔 Alerts On' : 'Enable Sound & Push Alerts'}
+            </button>
             <button
               type="button"
               onClick={() => onNavigate('/')}
