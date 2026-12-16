@@ -1,88 +1,68 @@
-# Apna Mandi Fresh — Hometown Vegetable Delivery (PWA + TWA)
+# Azeez Mart — Periyakulam Fresh Vegetables (PWA + TWA)
 
-A lightweight, production-ready full-stack hometown vegetable delivery web app designed to load fast on 4G/mobile data and package into a Google Play Trusted Web Activity (TWA) Android `.aab` strictly under **5 MB**.
-
-## Tech Stack
-- **Frontend (`/client`):** Preact + Vite + Tailwind CSS (inline SVG icons + emojis, zero heavy UI libraries).
-- **Backend (`/server`):** Node.js + Express + SQLite (`better-sqlite3`) with HTTP-only JWT cookie auth (`bcryptjs` + `jsonwebtoken`).
-- **PWA & TWA Ready:** `manifest.json`, offline-capable `sw.js`, and `/.well-known/assetlinks.json`.
+Full-stack hometown vegetable delivery web application for **Azeez Mart** (Periyakulam, Theni, Tamil Nadu) built with **Preact + Vite + Tailwind CSS**, **Express**, and **Node.js `node:sqlite`** (Node >= 22.5).
 
 ---
 
-## Quick Start (Local Development)
-
-1. **Install dependencies:**
-   ```bash
-   npm --prefix server install
-   npm --prefix client install
-   ```
-
-2. **Seed the database** (15 common Indian vegetables, default localities, and default Admin PIN `admin123`):
-   ```bash
-   npm run seed
-   ```
-
-3. **Run backend & frontend in development:**
-   - Terminal 1 (API server on `http://localhost:3001`):
-     ```bash
-     npm run dev:server
-     ```
-   - Terminal 2 (Vite dev server on `http://localhost:5173`):
-     ```bash
-     npm run dev:client
-     ```
-
-4. **Production build + size verification (< 5 MB check):**
-   ```bash
-   npm run build
-   npm start
-   ```
-   The Express server serves both `/api/*` and the compiled `/client/dist` SPA on `http://localhost:3001`.
+## Key Features
+- **Customer Storefront (`/`):** Bilingual English / Tamil (`தமிழ்`) toggle, 44+ compressed `.webp` vegetable images, Periyakulam delivery area/pincode selector, `250g / 500g / 1kg / 2kg` weight selectors, Wishlist, Weekly Family Combos, and live catalog updates.
+- **Customer Auth Modes (`AUTH_MODE`):**
+  - `open` *(default)*: Instant Name + Phone + Area + Address onboarding (`Continue to Store`), no SMS required.
+  - `sms`: 6-digit OTP via Fast2SMS (`SMS_PROVIDER=fast2sms`) or console (`SMS_PROVIDER=console`) with 5-attempt lockout.
+- **Order Tracking (`/track`):** Customer-scoped live order tracking (`Ordered` → `Confirmed` → `Packed` → `Out for Delivery` → `Delivered`) with 20s auto-refresh and customer cancellation for `Pending` / `Ordered` orders.
+- **PIN-Protected Owner Dashboard (`/admin`):**
+  - PIN-only authentication (hash stored in SQLite `settings.admin_pin_hash`, `ADMIN_PIN` env, or dev fallback `1234` only when `NODE_ENV !== 'production'`).
+  - Live polling (`/api/admin/orders/summary` every 8s) + SSE (`/api/events/orders`), 4-tone Web Audio bell chime, browser/phone push notifications (`web-push`), printable delivery slips, and 1-tap customer WhatsApp status updates.
+  - Multi-channel owner alerts: **WhatsApp** (`callmebot` or Meta `cloud` API), **Telegram**, and **Web Push**.
 
 ---
 
-## Routes & Default Credentials
-- **Customer Storefront:** `/`
-- **Customer Order Tracking:** `/track`
-- **Store Owner Admin Dashboard:** `/admin`
-  - **Default Admin PIN:** `admin123` (override via `ADMIN_PIN` environment variable or change inside **Store Settings**).
+## Local Development
+
+```powershell
+# 1. Install dependencies & build frontend
+npm run build
+
+# 2. Seed initial 44 vegetables & default Periyakulam areas
+npm run seed
+
+# 3. Start server (http://localhost:3001)
+npm start
+```
+
+For hot-reload development, run `npm run dev:server` and `npm run dev:client` in separate terminals.
+
+### Running Automated Tests
+```powershell
+node --test tests/api.test.mjs tests/notify.test.mjs
+```
 
 ---
 
-## Free Cloud Deployment (Render / Railway)
+## Environment Variables (`server/.env`)
+Copy `server/.env.example` to `server/.env` and configure:
+- `NODE_ENV=production`
+- `ADMIN_PIN` — Required in production (4–8 digits). Set `ADMIN_PIN_RESET=true` to clear a saved `admin_pin_hash` on boot.
+- `AUTH_MODE` — `open` (default) or `sms` (`strict` is treated as `sms`).
+- `SMS_PROVIDER` / `FAST2SMS_API_KEY` — Required when `AUTH_MODE=sms` (`fast2sms` or `console`).
+- `OWNER_WHATSAPP` — Owner WhatsApp number with country code (default `919025519125`).
+- `WHATSAPP_PROVIDER` — `callmebot` or `cloud`.
+- `CALLMEBOT_APIKEY` — For CallMeBot WhatsApp alerts.
+- `WHATSAPP_CLOUD_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_TEMPLATE_NAME` — For Meta WhatsApp Cloud API.
+- `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` — Optional plain-text Telegram order alerts.
+- `VAPID_SUBJECT` — Contact mailto/URL for Web Push VAPID keys.
+- `DB_PATH` — SQLite file path (e.g. `/var/data/azeez.db` on Render).
 
-### Option A: Deploy Full-Stack on Render (Free Tier)
-1. Push this repository to GitHub.
-2. In Render, create a **New Web Service** connected to your repo.
-3. Set **Build Command:**
-   ```bash
-   npm --prefix server install && npm --prefix client install && npm run build
-   ```
-4. Set **Start Command:**
-   ```bash
-   npm start
-   ```
-5. Add Environment Variables:
-   - `NODE_ENV=production`
-   - `JWT_SECRET=<your-long-random-secret>`
-   - `ADMIN_PIN=<your-chosen-pin>`
-   - `COOKIE_SECURE=true` (Render serves HTTPS)
-6. *(Optional for persistent SQLite across restarts)*: Attach a Render Persistent Disk mounted at `/opt/render/project/src/server/data` or set `DB_PATH` to your disk mount path.
+### CallMeBot Free WhatsApp Alert Setup
+1. Save **`+34 644 51 95 23`** in your phone contacts.
+2. From your owner WhatsApp (`+91 9025519125`), send this exact message to that number:
+   `I allow callmebot to send me messages`
+3. You will receive your `apikey` reply. Set `WHATSAPP_PROVIDER=callmebot` and `CALLMEBOT_APIKEY=<your_key>` in Render Environment Variables.
 
 ---
 
-## Packaging into an Android `.aab` (< 5 MB) for Google Play Store
-
-Because a Trusted Web Activity (TWA) is a thin native Chrome wrapper around your hosted HTTPS PWA, the `.aab` itself is typically **1.5 MB – 3 MB** (well under 5 MB).
-
-1. **Deploy your app to an HTTPS URL** (e.g., `https://apna-mandi.onrender.com`).
-2. **Generate the TWA with PWABuilder:**
-   - Open [pwabuilder.com](https://www.pwabuilder.com/), enter your live HTTPS URL, and click **Start**.
-   - Click **Package for Stores** → **Android** → **Generate Package**.
-   - Set your **Package ID** (e.g., `com.apnamandi.twa`), App Name, and choose **Generate signing key** (or upload your own keystore).
-   - Download the zip containing the `.aab` file and `assetlinks.json`.
-3. **Link Digital Asset Links (`assetlinks.json`):**
-   - Copy the `sha256_cert_fingerprints` from PWABuilder (and later from **Google Play Console → Setup → App Integrity → App signing key certificate**) into `client/public/.well-known/assetlinks.json`.
-   - Rebuild & redeploy so `https://<your-domain>/.well-known/assetlinks.json` serves your real SHA-256 fingerprint (this removes the browser URL bar inside the Android app).
-4. **Upload to Google Play Console:**
-   - Upload the generated `.aab` to Internal Testing or Production track in Google Play Console.
+## Render Production Deployment
+1. Push this repository to GitHub (never commit `server/.env`, `node_modules/`, or `server/data/*.db*`).
+2. Create a **Blueprint** or **Web Service** on Render using `render.yaml` (`NODE_VERSION=22`, `plan: starter`, persistent disk mounted at `/var/data`, `DB_PATH=/var/data/azeez.db`).
+   > **Warning:** Render's **Free** tier does not support persistent disks—any SQLite database stored on ephemeral disk is **lost on every server restart or redeploy**. Always use a persistent disk (`/var/data/azeez.db`) for live customer orders.
+3. **iPhone / iPad Push Note:** On iOS Safari, Web Push notifications in `/admin` → **Alerts** work only after tapping **Share → Add to Home Screen** and opening Azeez Mart from the home screen icon.

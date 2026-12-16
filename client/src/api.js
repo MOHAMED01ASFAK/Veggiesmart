@@ -32,8 +32,8 @@ export function formatWeight(grams) {
 
 export function buildUpiLink({ upiId, storeName, amount, orderId }) {
   const params = new URLSearchParams({
-    pa: upiId || 'apnamandi@upi',
-    pn: storeName || 'Apna Mandi Fresh',
+    pa: upiId || 'azeezmart@upi',
+    pn: storeName || 'Azeez Mart',
     am: String(amount),
     cu: 'INR',
     tn: `Order ${orderId}`,
@@ -42,12 +42,13 @@ export function buildUpiLink({ upiId, storeName, amount, orderId }) {
 }
 
 export const PERIYAKULAM_ZONES = [
-  'Vadakarai',
-  'Thenkarai',
-  'Lakshmipuram',
-  'Kaikatti',
-  'Thamaraikulam',
-  'Endapuli',
+  'Vadakarai (Periyakulam)',
+  'Thenkarai (Periyakulam)',
+  'Lakshmipuram (Periyakulam)',
+  'Kaikatti (Periyakulam)',
+  'Tamaraikulam (Periyakulam)',
+  'Endapuli (Periyakulam)',
+  'Periyakulam Town',
   'Genguvarpatti',
   'Jeyamangalam',
   'Devadanapatti Road',

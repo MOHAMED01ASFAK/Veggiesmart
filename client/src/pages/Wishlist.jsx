@@ -7,7 +7,7 @@ import VegCard from '../components/VegCard';
 export default function Wishlist({ onNavigate }) {
   const [vegetables, setVegetables] = useState([]);
   const [settings, setSettings] = useState({
-    store_name: 'Apna Mandi Fresh',
+    store_name: 'Azeez Mart',
     free_delivery_threshold: 199,
     default_delivery_fee: 20,
     min_order_amount: 50,

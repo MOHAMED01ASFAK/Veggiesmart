@@ -2,24 +2,30 @@ import bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   AUTH_COOKIE_NAME,
   COOKIE_NAME,
-  getAuthenticatedUser,
-  isOwnerPhone,
+  getCustomerFromRequest,
+  getOwnerFromRequest,
   normalizePhone,
-  requireAdmin,
+  rateLimit,
   requireOwner,
   signAdminToken,
-  signUserToken,
-  verifyAdminToken,
+  signCustomerToken,
   verifyPinValue,
 } from './auth.js';
 import db, { closeDb, getPublicSettings, runTransaction, setSetting } from './db.js';
 import { requireAdminPin } from './middleware/adminAuth.js';
+import {
+  dispatchOrderNotifications,
+  getNotificationStatus,
+  getVapidKeys,
+  sendTestNotification,
+} from './notify.js';
 import { seedDatabase } from './seed.js';
 import {
   broadcastCatalogEvent,
@@ -81,6 +87,17 @@ const VALID_SLOTS = new Set([
 seedDatabase({ force: false });
 
 const app = express();
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  if (req.path.startsWith('/api')) {
+    res.setHeader('Cache-Control', 'no-store');
+  }
+  next();
+});
 app.use(express.json({ limit: '512kb' }));
 app.use(cookieParser());
 const allowedOrigins = process.env.CLIENT_ORIGIN
@@ -247,13 +264,13 @@ function serializePackWeights(raw) {
 }
 
 // Real-time Server-Sent Events (SSE)
-app.get('/api/events/orders', requireAdminPin, subscribeOrders);
+app.get('/api/events/orders', requireOwner, subscribeOrders);
 app.get('/api/events/catalog', subscribeCatalog);
 
 // Public catalog + settings (customers only receive in-stock items)
 app.get('/api/catalog', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  const showAll = req.query.include_oos === '1' && user?.role === 'owner';
+  const owner = getOwnerFromRequest(req);
+  const showAll = req.query.include_oos === '1' && Boolean(owner);
   const rows = showAll
     ? db.prepare('SELECT * FROM vegetables ORDER BY sort_order ASC, id ASC').all()
     : db.prepare('SELECT * FROM vegetables WHERE in_stock = 1 ORDER BY sort_order ASC, id ASC').all();
@@ -267,28 +284,115 @@ app.get('/api/catalog', (req, res) => {
   });
 });
 
+function getAuthMode() {
+  const raw = String(process.env.AUTH_MODE || 'open').trim().toLowerCase();
+  return raw === 'sms' || raw === 'strict' ? 'sms' : 'open';
+}
+
+const adminLoginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 8,
+  keyFn: (req) => req.ip,
+  message: 'Too many login attempts. Please wait 15 minutes.',
+});
+const otpPhoneLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 5,
+  keyFn: (req) => `phone:${normalizePhone(req.body?.phone)}`,
+  message: 'Too many OTP requests for this number. Please try again in 10 minutes.',
+});
+const otpIpLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 30,
+  keyFn: (req) => `ip:${req.ip}`,
+  message: 'Too many OTP requests from this IP. Please try again later.',
+});
+const authIpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 40,
+  keyFn: (req) => `auth:${req.ip}`,
+  message: 'Too many authentication attempts. Please wait 15 minutes.',
+});
+const orderPhoneLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 12,
+  keyFn: (req) => `order:${getCustomerFromRequest(req)?.phone || req.ip}`,
+  message: 'Order rate limit reached. Please try again later.',
+});
+
+app.get('/api/auth/config', (_req, res) => {
+  res.json({ mode: getAuthMode() });
+});
+
+async function sendOtpSms(phone, code) {
+  const provider = String(process.env.SMS_PROVIDER || '').trim().toLowerCase();
+  if (provider === 'console') {
+    console.log(`[OTP] +91 ${phone} -> ${code}`);
+    return { ok: true };
+  }
+  if (provider === 'fast2sms') {
+    const apiKey = String(process.env.FAST2SMS_API_KEY || '').trim();
+    if (!apiKey) {
+      return { ok: false, reason: 'FAST2SMS_API_KEY missing' };
+    }
+    const res = await fetch('https://www.fast2sms.com/dev/bulkV2', {
+      method: 'POST',
+      headers: {
+        authorization: apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        route: 'otp',
+        variables_values: code,
+        numbers: phone,
+      }),
+    });
+    if (!res.ok) {
+      return { ok: false, reason: `Fast2SMS HTTP ${res.status}` };
+    }
+    return { ok: true };
+  }
+  return { ok: false, reason: 'No SMS provider configured' };
+}
+
 // Mobile Number + OTP Authentication
-app.post('/api/auth/request-otp', (req, res) => {
+app.post('/api/auth/request-otp', otpPhoneLimiter, otpIpLimiter, async (req, res) => {
+  if (getAuthMode() === 'open') {
+    return res.status(400).json({ error: 'OTP login is disabled in open mode.' });
+  }
   const phone = normalizePhone(req.body?.phone);
   if (!/^[6-9]\d{9}$/.test(phone)) {
     return res.status(400).json({ error: 'Please enter a valid 10-digit +91 mobile number.' });
   }
-  const code = String(Math.floor(100000 + Math.random() * 900000));
+  const code = String(crypto.randomInt(100000, 1000000));
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
   db.prepare(`
-    INSERT INTO otp_codes (phone, code, expires_at)
-    VALUES (?, ?, ?)
-    ON CONFLICT(phone) DO UPDATE SET code = excluded.code, expires_at = excluded.expires_at, created_at = datetime('now')
+    INSERT INTO otp_codes (phone, code, attempts, expires_at)
+    VALUES (?, ?, 0, ?)
+    ON CONFLICT(phone) DO UPDATE SET code = excluded.code, attempts = 0, expires_at = excluded.expires_at, created_at = datetime('now')
   `).run(phone, code, expiresAt);
 
-  const isDevAuth = process.env.AUTH_MODE !== 'strict';
-  console.log(`[OTP] +91 ${phone} -> ${code}`);
-  res.json({
-    ok: true,
-    phone,
-    ...(isDevAuth ? { dev_otp: code } : {}),
-  });
+  try {
+    const smsResult = await sendOtpSms(phone, code);
+    if (!smsResult.ok) {
+      return res.status(503).json({
+        error: 'SMS service is currently unavailable. Please call +91 9025519125 to place your order.',
+      });
+    }
+    res.json({ ok: true, phone });
+  } catch {
+    res.status(503).json({
+      error: 'SMS service is currently unavailable. Please call +91 9025519125 to place your order.',
+    });
+  }
 });
+
+function constantTimeEqual(a, b) {
+  const bufA = Buffer.from(String(a || ''));
+  const bufB = Buffer.from(String(b || ''));
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 
 function verifyOtpRecord(phone, code) {
   if (!/^[6-9]\d{9}$/.test(phone)) {
@@ -298,34 +402,35 @@ function verifyOtpRecord(phone, code) {
     return { error: 'Please enter the 6-digit OTP.', status: 400 };
   }
   const record = db.prepare('SELECT * FROM otp_codes WHERE phone = ?').get(phone);
-  if (!record || record.code !== code) {
+  if (!record) {
     return { error: 'Invalid OTP. Please check and try again.', status: 401 };
+  }
+  if (Number(record.attempts || 0) >= 5) {
+    return { error: 'Too many wrong OTP attempts. Please request a new OTP.', status: 429 };
   }
   if (new Date(record.expires_at).getTime() < Date.now()) {
     return { error: 'OTP has expired. Please request a new one.', status: 401 };
+  }
+  if (!constantTimeEqual(record.code, code)) {
+    const nextAttempts = Number(record.attempts || 0) + 1;
+    db.prepare('UPDATE otp_codes SET attempts = ? WHERE phone = ?').run(nextAttempts, phone);
+    if (nextAttempts >= 5) {
+      return { error: 'Too many wrong OTP attempts. Please request a new OTP.', status: 429 };
+    }
+    return { error: 'Invalid OTP. Please check and try again.', status: 401 };
   }
   db.prepare('DELETE FROM otp_codes WHERE phone = ?').run(phone);
   return { ok: true };
 }
 
-function issueAuthSession(res, customer) {
-  const role = isOwnerPhone(customer.phone) ? 'owner' : 'customer';
-  if (customer.role !== role) {
-    db.prepare('UPDATE customers SET role = ? WHERE phone = ?').run(role, customer.phone);
-  }
-  const token = signUserToken({ phone: customer.phone, role });
-  const cookieOpts = {
+function issueCustomerSession(req, res, customer) {
+  const token = signCustomerToken({ phone: customer.phone });
+  res.cookie(AUTH_COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production' && process.env.COOKIE_SECURE === 'true',
-    maxAge: 7 * 24 * 60 * 60 * 1000,
-  };
-  res.cookie(AUTH_COOKIE_NAME, token, cookieOpts);
-  if (role === 'owner') {
-    res.cookie(COOKIE_NAME, token, cookieOpts);
-  } else {
-    res.clearCookie(COOKIE_NAME);
-  }
+    secure: req.secure,
+    maxAge: 90 * 24 * 60 * 60 * 1000,
+  });
   return {
     token,
     user: {
@@ -334,12 +439,12 @@ function issueAuthSession(res, customer) {
       phone: customer.phone,
       area: customer.area || '',
       address: customer.address || '',
-      role,
+      role: 'customer',
     },
   };
 }
 
-app.post('/api/auth/register', (req, res) => {
+app.post('/api/auth/register', authIpLimiter, (req, res) => {
   const name = String(req.body?.name || '').trim();
   const phone = normalizePhone(req.body?.phone);
   const code = String(req.body?.otp || '').trim();
@@ -349,9 +454,34 @@ app.post('/api/auth/register', (req, res) => {
   if (name.length < 2) {
     return res.status(400).json({ error: 'Please enter your full name.' });
   }
+  if (!/^[6-9]\d{9}$/.test(phone)) {
+    return res.status(400).json({ error: 'Please enter a valid 10-digit +91 mobile number.' });
+  }
   if (address.length < 5) {
     return res.status(400).json({ error: 'Please enter your street or door address.' });
   }
+
+  if (getAuthMode() === 'open') {
+    db.prepare(`
+      INSERT INTO customers (name, phone, area, address, role)
+      VALUES (?, ?, ?, ?, 'customer')
+      ON CONFLICT(phone) DO UPDATE SET
+        name = excluded.name,
+        area = excluded.area,
+        address = excluded.address,
+        role = 'customer'
+    `).run(name, phone, area, address);
+    const row = db.prepare('SELECT id FROM customers WHERE phone = ?').get(phone);
+    const session = issueCustomerSession(req, res, {
+      id: row.id,
+      name,
+      phone,
+      area,
+      address,
+    });
+    return res.status(200).json({ ok: true, ...session });
+  }
+
   const otpCheck = verifyOtpRecord(phone, code);
   if (!otpCheck.ok) {
     return res.status(otpCheck.status).json({ error: otpCheck.error });
@@ -364,18 +494,20 @@ app.post('/api/auth/register', (req, res) => {
     });
   }
 
-  const role = isOwnerPhone(phone) ? 'owner' : 'customer';
   const info = db
     .prepare(
-      'INSERT INTO customers (name, phone, area, address, role) VALUES (?, ?, ?, ?, ?)'
+      "INSERT INTO customers (name, phone, area, address, role) VALUES (?, ?, ?, ?, 'customer')"
     )
-    .run(name, phone, area, address, role);
+    .run(name, phone, area, address);
   const created = db.prepare('SELECT * FROM customers WHERE id = ?').get(info.lastInsertRowid);
-  const session = issueAuthSession(res, created);
+  const session = issueCustomerSession(req, res, created);
   res.status(201).json({ ok: true, ...session });
 });
 
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', authIpLimiter, (req, res) => {
+  if (getAuthMode() === 'open') {
+    return res.status(400).json({ error: 'Use Continue to Store in open mode.' });
+  }
   const phone = normalizePhone(req.body?.phone);
   const code = String(req.body?.otp || '').trim();
   const otpCheck = verifyOtpRecord(phone, code);
@@ -383,52 +515,26 @@ app.post('/api/auth/login', (req, res) => {
     return res.status(otpCheck.status).json({ error: otpCheck.error });
   }
 
-  let customer = db.prepare('SELECT * FROM customers WHERE phone = ?').get(phone);
+  const customer = db.prepare('SELECT * FROM customers WHERE phone = ?').get(phone);
   if (!customer) {
-    if (isOwnerPhone(phone)) {
-      const info = db
-        .prepare(
-          'INSERT INTO customers (name, phone, area, address, role) VALUES (?, ?, ?, ?, ?)'
-        )
-        .run('Azeez Mart Owner', phone, 'Periyakulam Town', 'Azeez Mart Store', 'owner');
-      customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(info.lastInsertRowid);
-    } else {
-      return res.status(404).json({
-        error: 'No account found for this mobile number. Please Create Account first.',
-      });
-    }
+    return res.status(404).json({
+      error: 'No account found for this mobile number. Please Create Account first.',
+    });
   }
 
-  const session = issueAuthSession(res, customer);
-  res.json({ ok: true, ...session });
-});
-
-app.post('/api/auth/verify-otp', (req, res) => {
-  const phone = normalizePhone(req.body?.phone);
-  const code = String(req.body?.otp || '').trim();
-  const otpCheck = verifyOtpRecord(phone, code);
-  if (!otpCheck.ok) {
-    return res.status(otpCheck.status).json({ error: otpCheck.error });
-  }
-  const role = isOwnerPhone(phone) ? 'owner' : 'customer';
-  const customer = db.prepare('SELECT * FROM customers WHERE phone = ?').get(phone) || {
-    phone,
-    role,
-  };
-  const session = issueAuthSession(res, customer);
+  const session = issueCustomerSession(req, res, customer);
   res.json({ ok: true, ...session });
 });
 
 app.get('/api/auth/me', (req, res) => {
-  const authUser = getAuthenticatedUser(req);
+  const authUser = getCustomerFromRequest(req);
   if (!authUser) return res.json({ authenticated: false, user: null });
   const customer = db.prepare('SELECT * FROM customers WHERE phone = ?').get(authUser.phone);
-  const role = isOwnerPhone(authUser.phone) ? 'owner' : authUser.role;
   res.json({
     authenticated: true,
     user: {
       phone: authUser.phone,
-      role,
+      role: 'customer',
       name: customer?.name || '',
       area: customer?.area || '',
       address: customer?.address || '',
@@ -438,14 +544,13 @@ app.get('/api/auth/me', (req, res) => {
 
 app.post('/api/auth/logout', (_req, res) => {
   res.clearCookie(AUTH_COOKIE_NAME);
-  res.clearCookie(COOKIE_NAME);
   res.json({ ok: true });
 });
 
 // Create customer order (Checkout)
-app.post('/api/orders', (req, res) => {
+app.post('/api/orders', orderPhoneLimiter, (req, res) => {
   try {
-    const authUser = getAuthenticatedUser(req);
+    const authUser = getCustomerFromRequest(req);
     if (!authUser) {
       return res.status(401).json({ error: 'Please create an account or log in to place an order.' });
     }
@@ -455,14 +560,20 @@ app.post('/api/orders', (req, res) => {
     }
     const body = req.body || {};
     const cleanName = String(body.name ?? body.customer_name ?? '').trim();
-    const cleanPhone = String(body.phone || '').replace(/\D/g, '').slice(-10);
+    const cleanPhone = authUser.phone; // Always use logged-in customer's phone
     const cleanAddress = String(body.address || '').trim();
     const cleanLandmark = String(body.landmark || '').trim();
-    const cleanLocality = String(body.locality || '').trim() || 'Hometown';
+    const cleanLocality = String(body.locality || '').trim();
     const cleanSlot = String(body.delivery_slot || '').trim();
     const rawPay = String(body.payment_method ?? body.payment_mode ?? 'COD').toUpperCase();
     const cleanPayment = rawPay === 'UPI' ? 'UPI' : 'COD';
     const items = body.items;
+
+    const configuredAreas = Array.isArray(currentSettings.areas) ? currentSettings.areas : [];
+    const allowedAreaNames = new Set(configuredAreas.map((a) => String(a.name || '').trim()));
+    if (!cleanLocality || (allowedAreaNames.size > 0 && !allowedAreaNames.has(cleanLocality))) {
+      return res.status(400).json({ error: 'Please select a valid Periyakulam delivery area.' });
+    }
 
     const allowedSlots = new Set([
       ...VALID_SLOTS,
@@ -483,6 +594,9 @@ app.post('/api/orders', (req, res) => {
     }
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ error: 'Your cart is empty.' });
+    }
+    if (items.length > 60) {
+      return res.status(400).json({ error: 'Maximum 60 items allowed per order.' });
     }
 
     const settings = getPublicSettings();
@@ -605,9 +719,8 @@ app.post('/api/orders', (req, res) => {
     const ownerTarget = rawOwnerWa.length === 10 ? `91${rawOwnerWa}` : rawOwnerWa;
     const ownerWhatsappUrl = `https://wa.me/${ownerTarget}?text=${encodeURIComponent(billText)}`;
 
-    // Fire-and-forget WhatsApp Cloud API, Telegram, and SSE owner notification
-    sendWhatsAppCloudAlert(billText);
-    sendTelegramOrderAlert(created);
+    // Fire-and-forget parallel owner notifications (WhatsApp, Telegram, Web Push) and SSE
+    dispatchOrderNotifications(created, currentSettings.store_name || 'Azeez Mart');
     broadcastOrderEvent('new_order', created);
 
     res.status(201).json({
@@ -621,80 +734,125 @@ app.post('/api/orders', (req, res) => {
   }
 });
 
+// Customer cancel own Pending/Ordered order
+app.post('/api/orders/:orderNumber/cancel', (req, res) => {
+  const authUser = getCustomerFromRequest(req);
+  if (!authUser) {
+    return res.status(401).json({ error: 'Please log in to cancel your order.' });
+  }
+  const orderNumber = String(req.params.orderNumber || '').trim();
+  const order = db
+    .prepare('SELECT * FROM orders WHERE UPPER(order_number) = UPPER(?)')
+    .get(orderNumber);
+  if (!order) {
+    return res.status(404).json({ error: 'Order not found.' });
+  }
+  if (order.phone !== authUser.phone) {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+  if (order.order_status !== 'Pending' && order.order_status !== 'Ordered') {
+    return res.status(409).json({
+      error: `Cannot cancel order because it is already ${order.order_status}.`,
+    });
+  }
+
+  db.prepare(
+    "UPDATE orders SET order_status = 'Cancelled', updated_at = datetime('now') WHERE id = ?"
+  ).run(order.id);
+  const updated = attachOrderItems([
+    db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id),
+  ])[0];
+
+  broadcastOrderEvent('order_updated', updated);
+  broadcastCatalogEvent('order_status', {
+    id: updated.id,
+    order_number: updated.order_number,
+    order_status: updated.order_status,
+    payment_status: updated.payment_status,
+  });
+  const settings = getPublicSettings();
+  dispatchOrderNotifications(updated, settings.store_name || 'Azeez Mart', { cancelled: true });
+
+  res.json({ order: updated });
+});
+
 // Track orders by customer phone or order_number (scoped to authenticated user unless owner)
-function queryScopedOrders(rawQuery, authUser) {
+function queryScopedOrders(rawQuery, customer, owner) {
   const q = String(rawQuery || '').trim();
   const digits = q.replace(/\D/g, '');
-  const isOwner = authUser.role === 'owner';
+  const isOwner = Boolean(owner);
 
+  let rows = [];
   if (
     !q.toUpperCase().startsWith('HV-') &&
     !q.toUpperCase().startsWith('AZM-') &&
     digits.length >= 10
   ) {
     const normalizedPhone = digits.slice(-10);
-    if (!isOwner && normalizedPhone !== authUser.phone) {
+    if (!isOwner && normalizedPhone !== customer?.phone) {
       return [];
     }
-    return db
+    rows = db
       .prepare('SELECT * FROM orders WHERE phone = ? ORDER BY created_at DESC, id DESC LIMIT 25')
       .all(normalizedPhone);
-  }
-
-  if (isOwner) {
-    return db
+  } else if (isOwner) {
+    rows = db
       .prepare('SELECT * FROM orders WHERE UPPER(order_number) = UPPER(?) ORDER BY id DESC')
       .all(q);
+  } else {
+    rows = db
+      .prepare(
+        'SELECT * FROM orders WHERE UPPER(order_number) = UPPER(?) AND phone = ? ORDER BY id DESC'
+      )
+      .all(q, customer.phone);
   }
-  return db
-    .prepare(
-      'SELECT * FROM orders WHERE UPPER(order_number) = UPPER(?) AND phone = ? ORDER BY id DESC'
-    )
-    .all(q, authUser.phone);
+
+  const attached = attachOrderItems(rows);
+  if (!isOwner && getAuthMode() === 'open') {
+    return attached.map((o) => ({ ...o, address: '', landmark: '' }));
+  }
+  return attached;
 }
 
 app.get('/api/orders/track/:phone', (req, res) => {
-  const authUser = getAuthenticatedUser(req);
-  if (!authUser) {
+  const customer = getCustomerFromRequest(req);
+  const owner = getOwnerFromRequest(req);
+  if (!customer && !owner) {
     return res.status(401).json({ error: 'Please log in to track your orders.' });
   }
-  const orders = queryScopedOrders(req.params.phone, authUser);
-  res.json({ orders: attachOrderItems(orders) });
+  const orders = queryScopedOrders(req.params.phone, customer, owner);
+  res.json({ orders });
 });
 
 // Track order query-param alias (?q=...)
 app.get('/api/orders/track', (req, res) => {
-  const authUser = getAuthenticatedUser(req);
-  if (!authUser) {
+  const customer = getCustomerFromRequest(req);
+  const owner = getOwnerFromRequest(req);
+  if (!customer && !owner) {
     return res.status(401).json({ error: 'Please log in to track your orders.' });
   }
   const q = String(req.query.q || '').trim();
   if (!q) {
     return res.status(400).json({ error: 'Enter an Order Number or 10-digit mobile number.' });
   }
-  const orders = queryScopedOrders(q, authUser);
-  res.json({ orders: attachOrderItems(orders) });
+  const orders = queryScopedOrders(q, customer, owner);
+  res.json({ orders });
 });
 
-// Admin Auth
-app.post('/api/admin/login', (req, res) => {
-  const name = String(req.body?.name ?? req.body?.username ?? '').trim();
+// Admin Auth (PIN-only)
+app.post('/api/admin/login', adminLoginLimiter, (req, res) => {
   const pin = String(req.body?.pin ?? req.body?.password ?? '').trim();
-  const expectedName = String(process.env.ADMIN_NAME || 'Ashfag').trim();
-  if (name && name.toLowerCase() !== expectedName.toLowerCase()) {
-    return res.status(401).json({ error: 'Invalid Admin Name or Password.' });
-  }
   if (!verifyPinValue(pin)) {
-    return res.status(401).json({ error: 'Invalid Admin Name or Password.' });
+    return res.status(401).json({ error: 'Invalid Admin PIN.' });
   }
   const token = signAdminToken();
   res.cookie(COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production' && process.env.COOKIE_SECURE === 'true',
-    maxAge: 7 * 24 * 60 * 60 * 1000,
+    secure: req.secure,
+    maxAge: 30 * 24 * 60 * 60 * 1000,
   });
-  res.json({ ok: true, admin_name: expectedName });
+  res.json({ ok: true });
 });
 
 app.post('/api/admin/logout', (_req, res) => {
@@ -703,19 +861,77 @@ app.post('/api/admin/logout', (_req, res) => {
 });
 
 app.get('/api/admin/me', (req, res) => {
-  const headerPin = req.headers['x-admin-pin'];
-  if (headerPin && verifyPinValue(headerPin)) {
-    return res.json({ authenticated: true, role: 'owner' });
+  const owner = getOwnerFromRequest(req);
+  if (!owner) return res.json({ authenticated: false });
+  return res.json({ authenticated: true, role: 'owner' });
+});
+
+// Admin Orders Summary (IST today)
+app.get('/api/admin/orders/summary', requireOwner, (_req, res) => {
+  const latestRow = db.prepare('SELECT COALESCE(MAX(id), 0) AS latest_id FROM orders').get();
+  const pendingRow = db
+    .prepare(
+      "SELECT COUNT(*) AS pending_count FROM orders WHERE order_status IN ('Pending', 'Ordered')"
+    )
+    .get();
+  const todayIst = db
+    .prepare(
+      `SELECT COUNT(*) AS today_orders, COALESCE(SUM(total_amount), 0) AS today_revenue
+       FROM orders
+       WHERE order_status != 'Cancelled'
+         AND date(created_at, '+5 hours', '+30 minutes') = date('now', '+5 hours', '+30 minutes')`
+    )
+    .get();
+  res.json({
+    latest_id: Number(latestRow?.latest_id || 0),
+    pending_count: Number(pendingRow?.pending_count || 0),
+    today_orders: Number(todayIst?.today_orders || 0),
+    today_revenue: Number(todayIst?.today_revenue || 0),
+  });
+});
+
+// Admin Web Push & Notification Endpoints
+app.get('/api/admin/push/key', requireOwner, (_req, res) => {
+  const { publicKey } = getVapidKeys();
+  res.json({ publicKey });
+});
+
+app.post('/api/admin/push/subscribe', requireOwner, (req, res) => {
+  const sub = req.body?.subscription || req.body || {};
+  const endpoint = String(sub.endpoint || '').trim();
+  const p256dh = String(sub.keys?.p256dh || '').trim();
+  const auth = String(sub.keys?.auth || '').trim();
+  if (!endpoint || !p256dh || !auth) {
+    return res.status(400).json({ error: 'Invalid push subscription payload.' });
   }
-  const user = getAuthenticatedUser(req);
-  if (!user || user.role !== 'owner') {
-    return res.json({ authenticated: false });
+  db.prepare(`
+    INSERT INTO push_subscriptions (endpoint, p256dh, auth)
+    VALUES (?, ?, ?)
+    ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth
+  `).run(endpoint, p256dh, auth);
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/push/unsubscribe', requireOwner, (req, res) => {
+  const endpoint = String(req.body?.endpoint || '').trim();
+  if (endpoint) {
+    db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(endpoint);
   }
-  return res.json({ authenticated: true, role: 'owner', phone: user.phone });
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/notifications', requireOwner, (_req, res) => {
+  res.json(getNotificationStatus());
+});
+
+app.post('/api/admin/notifications/test', requireOwner, async (_req, res) => {
+  const settings = getPublicSettings();
+  const results = await sendTestNotification(settings.store_name || 'Azeez Mart');
+  res.json({ results });
 });
 
 // Admin Orders (joined with customer details & items, filterable by order_status & locality)
-app.get('/api/admin/orders', requireAdmin, (req, res) => {
+app.get('/api/admin/orders', requireOwner, (req, res) => {
   const status = String(req.query.order_status ?? req.query.status ?? '').trim();
   const locality = String(req.query.locality || '').trim();
   const conditions = [];
@@ -963,7 +1179,7 @@ app.post('/api/b2b/orders', (req, res) => {
   res.status(201).json({ b2b_order: created });
 });
 
-app.get('/api/admin/b2b-orders', requireAdmin, (_req, res) => {
+app.get('/api/admin/b2b-orders', requireOwner, (_req, res) => {
   const rows = db.prepare('SELECT * FROM b2b_orders ORDER BY created_at DESC, id DESC LIMIT 100').all();
   res.json({
     b2b_orders: rows.map((r) => ({
@@ -980,7 +1196,7 @@ app.get('/api/admin/b2b-orders', requireAdmin, (_req, res) => {
 });
 
 // Admin Settings
-app.get('/api/admin/settings', requireAdmin, (_req, res) => {
+app.get('/api/admin/settings', requireOwner, (_req, res) => {
   res.json({ settings: getPublicSettings() });
 });
 
@@ -999,6 +1215,24 @@ app.put('/api/admin/settings', requireOwner, (req, res) => {
     new_pin,
   } = req.body || {};
 
+  if (areas !== undefined && !Array.isArray(areas)) {
+    return res.status(400).json({ error: 'Areas must be an array.' });
+  }
+  if (Array.isArray(areas)) {
+    for (const area of areas) {
+      if (!area || typeof area !== 'object' || !String(area.name || '').trim()) {
+        return res.status(400).json({ error: 'Each area must have a valid name.' });
+      }
+    }
+  }
+  if (new_pin !== undefined && String(new_pin).trim() !== '') {
+    const cleanNewPin = String(new_pin).trim();
+    if (!/^\d{4,8}$/.test(cleanNewPin)) {
+      return res.status(400).json({ error: 'New PIN must be 4 to 8 digits.' });
+    }
+    setSetting('admin_pin_hash', bcrypt.hashSync(cleanNewPin, 10));
+  }
+
   if (store_name !== undefined) setSetting('store_name', String(store_name).trim() || 'Azeez Mart');
   if (store_open !== undefined) setSetting('store_open', Boolean(store_open));
   if (announcement_banner !== undefined) {
@@ -1008,16 +1242,17 @@ app.put('/api/admin/settings', requireOwner, (req, res) => {
     const cleanSlots = delivery_slots.map((s) => String(s).trim()).filter(Boolean);
     if (cleanSlots.length > 0) setSetting('delivery_slots', cleanSlots);
   }
-  if (owner_whatsapp !== undefined) setSetting('owner_whatsapp', String(owner_whatsapp).replace(/\D/g, ''));
+  if (owner_whatsapp !== undefined) {
+    const digits = String(owner_whatsapp).replace(/\D/g, '');
+    setSetting('owner_whatsapp', digits.length === 10 ? `91${digits}` : digits);
+  }
   if (upi_id !== undefined) setSetting('upi_id', String(upi_id).trim());
   if (free_delivery_threshold !== undefined) setSetting('free_delivery_threshold', Math.max(0, Number(free_delivery_threshold)));
   if (default_delivery_fee !== undefined) setSetting('default_delivery_fee', Math.max(0, Number(default_delivery_fee)));
   if (min_order_amount !== undefined) setSetting('min_order_amount', Math.max(0, Number(min_order_amount)));
   if (Array.isArray(areas)) setSetting('areas', areas);
-  if (new_pin && String(new_pin).trim().length >= 4) {
-    setSetting('admin_pin_hash', bcrypt.hashSync(String(new_pin).trim(), 10));
-  }
 
+  broadcastCatalogEvent('catalog_update', { settings_updated: true });
   res.json({ settings: getPublicSettings() });
 });
 
@@ -1054,7 +1289,7 @@ if (fs.existsSync(CLIENT_DIST)) {
 }
 
 const server = app.listen(PORT, () => {
-  console.log(`Hometown Veggies server running on http://localhost:${PORT}`);
+  console.log(`Azeez Mart server running on http://localhost:${PORT}`);
 });
 
 function gracefulShutdown(signal) {

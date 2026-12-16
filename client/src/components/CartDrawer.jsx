@@ -64,6 +64,10 @@ export default function CartDrawer({
   const freeAbove = Number(selectedArea?.free_above ?? settings.free_delivery_threshold ?? 199);
   const baseFee = Number(selectedArea?.delivery_fee ?? settings.default_delivery_fee ?? 20);
   const minOrder = Number(selectedArea?.min_order ?? settings.min_order_amount ?? 50);
+  const areaOptions = settings.areas?.length
+    ? settings.areas.map((a) => a.name)
+    : PERIYAKULAM_ZONES;
+  const effectiveLocality = areaOptions.includes(locality) ? locality : areaOptions[0];
   const deliveryFee = cart.length === 0 ? 0 : subtotal >= freeAbove ? 0 : baseFee;
   const total = subtotal + deliveryFee;
   const remainingForFree = Math.max(0, freeAbove - subtotal);
@@ -90,7 +94,7 @@ export default function CartDrawer({
         phone: cleanPhone,
         address: address.trim(),
         landmark: landmark.trim(),
-        locality: locality || selectedArea?.name || PERIYAKULAM_ZONES[0],
+        locality: effectiveLocality,
         delivery_slot: slot,
         payment_method: paymentMethod,
         items: cart.map((item) => ({
@@ -110,7 +114,7 @@ export default function CartDrawer({
           name: name.trim(),
           phone: phone.trim(),
           address: address.trim(),
-          locality: locality || selectedArea?.name || PERIYAKULAM_ZONES[0],
+          locality: effectiveLocality,
           landmark: landmark.trim(),
         })
       );
@@ -221,6 +225,9 @@ export default function CartDrawer({
                 </div>
               </div>
 
+              <p class="text-center text-[11px] font-medium text-emerald-700">
+                Azeez Mart has already received your order.
+              </p>
               <a
                 href={
                   ownerWhatsappUrl ||
@@ -232,9 +239,9 @@ export default function CartDrawer({
                 }
                 target="_blank"
                 rel="noopener noreferrer"
-                class="flex w-full items-center justify-center gap-2 rounded-xl bg-green-600 py-3 text-sm font-bold text-white shadow hover:bg-green-700"
+                class="flex w-full items-center justify-center gap-2 rounded-xl border border-green-600 bg-green-50 py-2.5 text-xs font-bold text-green-800 hover:bg-green-100"
               >
-                Send Order Receipt on WhatsApp
+                Also message the shop on WhatsApp
               </a>
 
               <button
@@ -355,16 +362,20 @@ export default function CartDrawer({
                   class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
                 />
 
-                <input
-                  type="tel"
-                  required
-                  maxLength={10}
-                  pattern="[6-9][0-9]{9}"
-                  placeholder="10-digit Mobile Number (e.g. 9876543210)"
-                  value={phone}
-                  onInput={(e) => setPhone(e.currentTarget.value.replace(/\D/g, '').slice(0, 10))}
-                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
-                />
+                <div>
+                  <div class="mb-1 flex items-center justify-between">
+                    <span class="text-[11px] font-semibold text-slate-600">Mobile Number</span>
+                    <span class="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                      ✓ Verified
+                    </span>
+                  </div>
+                  <input
+                    type="tel"
+                    readOnly
+                    value={phone}
+                    class="w-full cursor-not-allowed rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 text-sm font-semibold text-slate-700 focus:outline-none"
+                  />
+                </div>
 
                 <div>
                   <label class="mb-1 block text-xs font-semibold text-slate-600">
@@ -372,14 +383,11 @@ export default function CartDrawer({
                   </label>
                   <select
                     required
-                    value={locality}
+                    value={effectiveLocality}
                     onChange={(e) => setLocality(e.currentTarget.value)}
                     class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
                   >
-                    {(settings.areas?.length
-                      ? settings.areas.map((a) => a.name)
-                      : PERIYAKULAM_ZONES
-                    ).map((zone) => (
+                    {areaOptions.map((zone) => (
                       <option key={zone} value={zone}>
                         {zone}
                       </option>

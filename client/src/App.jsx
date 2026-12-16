@@ -31,7 +31,7 @@ export default function App() {
           const next = {
             ...stored,
             phone: res.user.phone,
-            role: res.user.role,
+            role: 'customer',
             name: res.user.name || stored.name || '',
             area: res.user.area || stored.area || '',
             address: res.user.address || stored.address || '',
@@ -51,15 +51,6 @@ export default function App() {
 
   function navigate(to) {
     const targetPath = to.split('?')[0];
-    if (
-      (targetPath.startsWith('/admin') || targetPath.startsWith('/owner')) &&
-      auth?.role !== 'owner'
-    ) {
-      window.history.replaceState({}, '', '/');
-      setPath('/');
-      window.scrollTo(0, 0);
-      return;
-    }
     window.history.pushState({}, '', to);
     setPath(targetPath);
     window.scrollTo(0, 0);
@@ -67,13 +58,8 @@ export default function App() {
 
   function handleLoginSuccess(session) {
     setAuth(session);
-    if (session.role === 'owner') {
-      window.history.replaceState({}, '', '/admin');
-      setPath('/admin');
-    } else {
-      window.history.replaceState({}, '', '/');
-      setPath('/');
-    }
+    window.history.replaceState({}, '', '/');
+    setPath('/');
   }
 
   async function handleLogout() {
@@ -86,6 +72,11 @@ export default function App() {
     setAuth(null);
     window.history.replaceState({}, '', '/');
     setPath('/');
+  }
+
+  // Owner dashboard (PIN-only) renders BEFORE customer login gate
+  if (path.startsWith('/admin') || path.startsWith('/owner')) {
+    return <AdminDashboard onNavigate={navigate} />;
   }
 
   // Public legal pages required for Play Store compliance
@@ -109,15 +100,6 @@ export default function App() {
 
   if (!auth) {
     return <LoginPage onLoginSuccess={handleLoginSuccess} onNavigate={navigate} />;
-  }
-
-  // Strictly block customers from /admin or /owner
-  if (path.startsWith('/admin') || path.startsWith('/owner')) {
-    if (auth.role !== 'owner') {
-      window.history.replaceState({}, '', '/');
-      return <Storefront onNavigate={navigate} auth={auth} onLogout={handleLogout} />;
-    }
-    return <AdminDashboard onNavigate={navigate} auth={auth} onLogout={handleLogout} />;
   }
 
   if (path.startsWith('/track')) {

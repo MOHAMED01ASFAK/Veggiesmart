@@ -98,16 +98,17 @@ export function seedDatabase({ force = false } = {}) {
     setSetting('store_name', 'Azeez Mart');
   }
   if (force || !getSetting('owner_whatsapp')) {
-    setSetting('owner_whatsapp', process.env.OWNER_WHATSAPP || '919025519125');
+    const rawWa = String(process.env.OWNER_WHATSAPP || '919025519125').replace(/\D/g, '');
+    setSetting('owner_whatsapp', rawWa.length === 10 ? `91${rawWa}` : rawWa || '919025519125');
   }
   if (force || !getSetting('upi_id')) {
     setSetting('upi_id', 'azeezmart@upi');
   }
   if (force || getSetting('free_delivery_threshold') === null) {
-    setSetting('free_delivery_threshold', 300);
+    setSetting('free_delivery_threshold', 199);
   }
   if (force || getSetting('default_delivery_fee') === null) {
-    setSetting('default_delivery_fee', 25);
+    setSetting('default_delivery_fee', 20);
   }
   if (force || getSetting('min_order_amount') === null) {
     setSetting('min_order_amount', 50);
@@ -116,15 +117,8 @@ export function seedDatabase({ force = false } = {}) {
     setSetting('areas', DEFAULT_AREAS);
   }
 
-  const adminPin = process.env.ADMIN_PIN || '1986';
-  if (force || !getSetting('admin_pin_hash')) {
-    const hash = bcrypt.hashSync(adminPin, 10);
-    setSetting('admin_pin_hash', hash);
-  }
-
   return {
     vegetablesCount: db.prepare('SELECT COUNT(*) AS count FROM vegetables').get().count,
-    adminPinHint: adminPin,
   };
 }
 
@@ -132,5 +126,4 @@ const isDirectRun = process.argv[1] && import.meta.url === pathToFileURL(process
 if (isDirectRun) {
   const result = seedDatabase({ force: process.argv.includes('--force') });
   console.log(`Seeded ${result.vegetablesCount} vegetables and default store settings.`);
-  console.log(`Default Admin PIN: ${result.adminPinHint}`);
 }

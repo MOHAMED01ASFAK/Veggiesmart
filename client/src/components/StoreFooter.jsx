@@ -123,6 +123,13 @@ export default function StoreFooter({ storeName, whatsappUrl, onNavigate }) {
               >
                 Data Deletion
               </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('/admin')}
+                class="underline hover:text-white"
+              >
+                Owner Login
+              </button>
             </div>
           </div>
         </div>

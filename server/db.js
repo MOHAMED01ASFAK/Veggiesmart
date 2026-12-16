@@ -100,7 +100,26 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS otp_codes (
     phone TEXT PRIMARY KEY,
     code TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
     expires_at TEXT NOT NULL,
+    created_at TEXT DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS notification_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel TEXT NOT NULL,
+    recipient TEXT DEFAULT '',
+    status TEXT NOT NULL,
+    detail TEXT DEFAULT '',
+    order_number TEXT DEFAULT '',
+    created_at TEXT DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    endpoint TEXT NOT NULL UNIQUE,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
     created_at TEXT DEFAULT (datetime('now'))
   );
 
@@ -146,6 +165,16 @@ try {
   // Column already exists
 }
 
+try {
+  db.exec("ALTER TABLE otp_codes ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0");
+} catch {
+  // Column already exists
+}
+
+if (process.env.ADMIN_PIN_RESET === 'true') {
+  db.exec("DELETE FROM settings WHERE key = 'admin_pin_hash'");
+}
+
 export function getSetting(key, fallback = null) {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
   if (!row) return fallback;
@@ -177,8 +206,10 @@ export function getPublicSettings() {
       'Midday Express: 11:00 AM – 2:00 PM',
       'Evening Mandi: 5:00 PM – 8:00 PM',
     ]),
-    owner_whatsapp: process.env.OWNER_WHATSAPP || getSetting('owner_whatsapp', '919025519125'),
-    upi_id: getSetting('upi_id', 'azeezmart@upi'),
+    owner_whatsapp: String(
+      process.env.OWNER_WHATSAPP || getSetting('owner_whatsapp', '919025519125')
+    ),
+    upi_id: String(getSetting('upi_id', 'azeezmart@upi')),
     free_delivery_threshold: Number(getSetting('free_delivery_threshold', 199)),
     default_delivery_fee: Number(getSetting('default_delivery_fee', 20)),
     min_order_amount: Number(getSetting('min_order_amount', 50)),

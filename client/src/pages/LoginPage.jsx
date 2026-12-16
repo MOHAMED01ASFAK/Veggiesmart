@@ -1,24 +1,47 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { apiFetch, PERIYAKULAM_ZONES, setAuthSession } from '../api';
 import { AzeezLogo } from '../components/Icons';
 
+function loadSavedProfile() {
+  try {
+    return JSON.parse(localStorage.getItem('hv_customer') || '{}');
+  } catch {
+    return {};
+  }
+}
+
 export default function LoginPage({ onLoginSuccess, onNavigate }) {
-  const [mode, setMode] = useState('register'); // 'register' | 'login'
-  const [name, setName] = useState('');
-  const [phone, setPhone] = useState(() => localStorage.getItem('hv_customer_phone') || '');
-  const [area, setArea] = useState(PERIYAKULAM_ZONES[0]);
-  const [address, setAddress] = useState('');
+  const saved = loadSavedProfile();
+  const [authMode, setAuthMode] = useState('open'); // 'open' | 'sms'
+  const [configLoaded, setConfigLoaded] = useState(false);
+
+  const [mode, setMode] = useState('register'); // 'register' | 'login' (for sms mode)
+  const [name, setName] = useState(saved.name || '');
+  const [phone, setPhone] = useState(
+    () => saved.phone || localStorage.getItem('hv_customer_phone') || ''
+  );
+  const [area, setArea] = useState(saved.locality || PERIYAKULAM_ZONES[0]);
+  const [address, setAddress] = useState(saved.address || '');
   const [otp, setOtp] = useState('');
   const [otpSent, setOtpSent] = useState(false);
-  const [devOtp, setDevOtp] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    apiFetch('/api/auth/config')
+      .then((res) => {
+        if (res.mode === 'sms' || res.mode === 'open') {
+          setAuthMode(res.mode);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setConfigLoaded(true));
+  }, []);
 
   function switchMode(nextMode) {
     setMode(nextMode);
     setOtpSent(false);
     setOtp('');
-    setDevOtp('');
     setError('');
   }
 
@@ -31,12 +54,11 @@ export default function LoginPage({ onLoginSuccess, onNavigate }) {
     setLoading(true);
     setError('');
     try {
-      const res = await apiFetch('/api/auth/request-otp', {
+      await apiFetch('/api/auth/request-otp', {
         method: 'POST',
         body: JSON.stringify({ phone: cleanPhone }),
       });
       setPhone(cleanPhone);
-      setDevOtp(res.dev_otp || '');
       setOtpSent(true);
     } catch (err) {
       setError(err.message);
@@ -48,13 +70,56 @@ export default function LoginPage({ onLoginSuccess, onNavigate }) {
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
+    const cleanPhone = phone.replace(/\D/g, '').slice(-10);
 
+    if (authMode === 'open') {
+      if (name.trim().length < 2) {
+        setError('Please enter your full name.');
+        return;
+      }
+      if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
+        setError('Enter a valid 10-digit Indian mobile number.');
+        return;
+      }
+      if (address.trim().length < 5) {
+        setError('Please enter your street or door address.');
+        return;
+      }
+      setLoading(true);
+      try {
+        const res = await apiFetch('/api/auth/register', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: name.trim(),
+            phone: cleanPhone,
+            area,
+            address: address.trim(),
+          }),
+        });
+        const session = {
+          phone: res.user.phone,
+          role: 'customer',
+          token: res.token,
+          name: res.user.name || '',
+          area: res.user.area || '',
+          address: res.user.address || '',
+        };
+        setAuthSession(session);
+        onLoginSuccess(session);
+      } catch (err) {
+        setError(err.message);
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    // SMS OTP flow
     if (!otpSent) {
       await handleRequestOtp();
       return;
     }
 
-    const cleanPhone = phone.replace(/\D/g, '').slice(-10);
     const cleanOtp = otp.trim();
     if (!/^\d{6}$/.test(cleanOtp)) {
       setError('Enter the 6-digit OTP.');
@@ -82,7 +147,7 @@ export default function LoginPage({ onLoginSuccess, onNavigate }) {
 
       const session = {
         phone: res.user.phone,
-        role: res.user.role,
+        role: 'customer',
         token: res.token,
         name: res.user.name || '',
         area: res.user.area || '',
@@ -100,7 +165,6 @@ export default function LoginPage({ onLoginSuccess, onNavigate }) {
   return (
     <div class="flex min-h-screen flex-col items-center justify-center bg-gradient-to-b from-emerald-50/80 via-slate-50 to-white px-4 py-8">
       <div class="w-full max-w-md overflow-hidden rounded-3xl border border-emerald-100 bg-white shadow-xl shadow-emerald-900/5">
-        {/* Smooth Top Brand Header */}
         <div class="bg-gradient-to-r from-emerald-700 to-green-600 px-6 py-5 text-center text-white">
           <div class="mx-auto inline-flex rounded-2xl bg-white/15 p-1.5 backdrop-blur-sm">
             <AzeezLogo variant="green" className="h-12 w-12" />
@@ -113,38 +177,39 @@ export default function LoginPage({ onLoginSuccess, onNavigate }) {
 
         <div class="p-6">
           <p class="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-center text-xs font-medium leading-relaxed text-emerald-900">
-            Welcome to Azeez Mart Periyakulam! Please create an account first to browse
+            Welcome to Azeez Mart Periyakulam! Please enter your delivery details to browse
             today&apos;s fresh mandi produce and place orders.
           </p>
 
-          {/* Smooth Segmented Tabs */}
-          <div class="mt-4 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
-            <button
-              type="button"
-              onClick={() => switchMode('register')}
-              class={`rounded-lg py-2 text-xs font-bold transition-all ${
-                mode === 'register'
-                  ? 'bg-white text-emerald-800 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Create Account
-            </button>
-            <button
-              type="button"
-              onClick={() => switchMode('login')}
-              class={`rounded-lg py-2 text-xs font-bold transition-all ${
-                mode === 'login'
-                  ? 'bg-white text-emerald-800 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Login (Existing)
-            </button>
-          </div>
+          {authMode === 'sms' && (
+            <div class="mt-4 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => switchMode('register')}
+                class={`rounded-lg py-2 text-xs font-bold transition-all ${
+                  mode === 'register'
+                    ? 'bg-white text-emerald-800 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Create Account
+              </button>
+              <button
+                type="button"
+                onClick={() => switchMode('login')}
+                class={`rounded-lg py-2 text-xs font-bold transition-all ${
+                  mode === 'login'
+                    ? 'bg-white text-emerald-800 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Login (Existing)
+              </button>
+            </div>
+          )}
 
           <form onSubmit={handleSubmit} class="mt-5 space-y-3.5">
-            {mode === 'register' && (
+            {(authMode === 'open' || mode === 'register') && (
               <>
                 <div>
                   <label class="mb-1 block text-xs font-semibold text-slate-700">Full Name</label>
@@ -216,7 +281,7 @@ export default function LoginPage({ onLoginSuccess, onNavigate }) {
                     class="w-full px-3 py-2.5 text-sm focus:outline-none"
                   />
                 </div>
-                {otpSent && (
+                {authMode === 'sms' && otpSent && (
                   <button
                     type="button"
                     disabled={loading}
@@ -229,38 +294,21 @@ export default function LoginPage({ onLoginSuccess, onNavigate }) {
               </div>
             </div>
 
-            {otpSent && (
-              <div class="space-y-2.5">
-                {devOtp && (
-                  <div class="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                    <span>
-                      Verification OTP: <strong class="font-mono text-sm">{devOtp}</strong>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setOtp(devOtp)}
-                      class="rounded-md bg-amber-200/70 px-2 py-0.5 text-[11px] font-bold hover:bg-amber-200"
-                    >
-                      Autofill
-                    </button>
-                  </div>
-                )}
-
-                <div>
-                  <label class="mb-1 block text-xs font-semibold text-slate-700">
-                    Enter 6-Digit OTP
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={6}
-                    required
-                    placeholder="••••••"
-                    value={otp}
-                    onInput={(e) => setOtp(e.currentTarget.value.replace(/\D/g, '').slice(0, 6))}
-                    class="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-center font-mono text-lg tracking-widest transition focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-500/15"
-                  />
-                </div>
+            {authMode === 'sms' && otpSent && (
+              <div>
+                <label class="mb-1 block text-xs font-semibold text-slate-700">
+                  Enter 6-Digit OTP
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  required
+                  placeholder="••••••"
+                  value={otp}
+                  onInput={(e) => setOtp(e.currentTarget.value.replace(/\D/g, '').slice(0, 6))}
+                  class="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-center font-mono text-lg tracking-widest transition focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-500/15"
+                />
               </div>
             )}
 
@@ -270,16 +318,18 @@ export default function LoginPage({ onLoginSuccess, onNavigate }) {
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || !configLoaded}
               class="w-full rounded-xl bg-emerald-700 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800 active:scale-[0.99] disabled:opacity-50"
             >
               {loading
                 ? 'Please wait...'
-                : !otpSent
-                  ? 'Send OTP to Continue'
-                  : mode === 'register'
-                    ? 'Verify & Create Account'
-                    : 'Verify & Login'}
+                : authMode === 'open'
+                  ? 'Continue to Store'
+                  : !otpSent
+                    ? 'Send OTP to Continue'
+                    : mode === 'register'
+                      ? 'Verify & Create Account'
+                      : 'Verify & Login'}
             </button>
           </form>
 

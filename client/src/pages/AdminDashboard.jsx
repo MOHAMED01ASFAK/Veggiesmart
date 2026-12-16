@@ -1,14 +1,21 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   apiFetch,
   buildCustomerStatusWhatsAppUrl,
   CATEGORIES,
   formatWeight,
   PERIYAKULAM_ZONES,
-  playOrderChime,
 } from '../api';
+import AdminAlerts from '../components/AdminAlerts';
 import { PhoneIcon, RefreshIcon, SearchIcon } from '../components/Icons';
 import VegImage from '../components/VegImage';
+import {
+  isAudioRunning,
+  isMuted,
+  playFourToneChime,
+  setMuted as saveMuted,
+  unlockAdminAudio,
+} from '../lib/alerts';
 
 function compressImageToWebp(file) {
   return new Promise((resolve, reject) => {
@@ -54,15 +61,51 @@ const STATUS_BADGES = {
   Cancelled: 'bg-red-100 text-red-800',
 };
 
-export default function AdminDashboard({ onNavigate, auth, onLogout }) {
+function formatOrderDateTime(raw) {
+  if (!raw) return '';
+  const normalized = raw.includes('T') ? raw : `${raw.replace(' ', 'T')}Z`;
+  const d = new Date(normalized);
+  if (Number.isNaN(d.getTime())) return raw;
+  return d.toLocaleString([], {
+    day: 'numeric',
+    month: 'short',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+function printDeliverySlip(order) {
+  const win = window.open('', '_blank', 'width=420,height=600');
+  if (!win) return;
+  const itemsHtml = (order.items || [])
+    .map(
+      (it) =>
+        `<tr><td>${it.product_name} (${formatWeight(it.weight_grams)}) x ${it.quantity}</td><td style="text-align:right">Rs.${it.subtotal}</td></tr>`
+    )
+    .join('');
+  win.document.write(`<!doctype html><html><head><title>Slip ${order.order_number}</title>
+    <style>body{font-family:sans-serif;padding:16px;font-size:13px}h2{margin:0 0 4px}table{width:100%;border-collapse:collapse;margin:10px 0}td{padding:4px 0;border-bottom:1px dashed #ccc}.total{font-weight:bold;font-size:15px}</style>
+    </head><body>
+    <h2>Azeez Mart — Delivery Slip</h2>
+    <div>Order: <strong>${order.order_number}</strong> • ${order.delivery_slot}</div>
+    <hr/>
+    <div><strong>${order.customer_name}</strong> (+91 ${order.phone})</div>
+    <div>${order.locality} — ${order.address}${order.landmark ? ` (Near ${order.landmark})` : ''}</div>
+    <table>${itemsHtml}</table>
+    <div class="total">Total (${order.payment_method} / ${order.payment_status}): Rs.${order.total_amount}</div>
+    <script>window.onload=function(){window.print();}</script>
+    </body></html>`);
+  win.document.close();
+}
+
+export default function AdminDashboard({ onNavigate }) {
   const [authChecked, setAuthChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
-  const [adminName, setAdminName] = useState('Ashfag');
   const [pin, setPin] = useState('');
   const [loggingIn, setLoggingIn] = useState(false);
   const [loginError, setLoginError] = useState('');
 
-  const [tab, setTab] = useState('orders'); // 'orders' | 'b2b' | 'rates' | 'settings'
+  const [tab, setTab] = useState('orders'); // 'orders' | 'b2b' | 'rates' | 'alerts' | 'settings'
   const [orders, setOrders] = useState([]);
   const [b2bOrders, setB2bOrders] = useState([]);
   const [orderFilter, setOrderFilter] = useState('');
@@ -88,28 +131,26 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
   const [settings, setSettings] = useState(null);
   const [newPin, setNewPin] = useState('');
   const [toast, setToast] = useState('');
-  const [unreadOrders, setUnreadOrders] = useState(0);
-  const [alertsEnabled, setAlertsEnabled] = useState(
-    () => typeof Notification !== 'undefined' && Notification.permission === 'granted'
-  );
+  const [summary, setSummary] = useState({
+    latest_id: 0,
+    pending_count: 0,
+    today_orders: 0,
+    today_revenue: 0,
+  });
+  const [newOrderBannerCount, setNewOrderBannerCount] = useState(0);
+  const [muted, setMutedState] = useState(() => isMuted());
+  const [audioRunning, setAudioRunning] = useState(() => isAudioRunning());
+  const lastSeenIdRef = useRef(0);
 
-  async function enableSoundAndPushAlerts() {
-    playOrderChime();
-    let granted = false;
-    if (typeof Notification !== 'undefined') {
-      if (Notification.permission === 'granted') {
-        granted = true;
-      } else if (Notification.permission !== 'denied') {
-        const perm = await Notification.requestPermission().catch(() => 'denied');
-        granted = perm === 'granted';
-      }
-    }
-    setAlertsEnabled(true);
-    showToast(
-      granted
-        ? 'Sound & Push Alerts enabled for new orders!'
-        : 'Sound alerts unlocked for this dashboard tab!'
-    );
+  function handleUnauthorized() {
+    setAuthenticated(false);
+    setPin('');
+    document.title = 'Azeez Mart Admin';
+  }
+
+  function handleToggleMute(nextMuted) {
+    saveMuted(nextMuted);
+    setMutedState(nextMuted);
   }
 
   function showToast(msg) {
@@ -122,18 +163,28 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
     if (orderFilter) params.set('order_status', orderFilter);
     if (routeFilter) params.set('locality', routeFilter);
     const qs = params.toString() ? `?${params.toString()}` : '';
-
-    const [ordRes, b2bRes, vegRes, setRes] = await Promise.all([
-      apiFetch(`/api/admin/orders${qs}`),
-      apiFetch('/api/admin/b2b-orders').catch(() => ({ b2b_orders: [] })),
-      apiFetch('/api/admin/vegetables'),
-      apiFetch('/api/admin/settings'),
-    ]);
-    setOrders(ordRes.orders || []);
-    setB2bOrders(b2bRes.b2b_orders || []);
-    setVegetables(vegRes.vegetables || []);
-    setSettings(setRes.settings || null);
-    setDirtyRates(false);
+    try {
+      const [ordRes, b2bRes, vegRes, setRes, sumRes] = await Promise.all([
+        apiFetch(`/api/admin/orders${qs}`),
+        apiFetch('/api/admin/b2b-orders').catch(() => ({ b2b_orders: [] })),
+        apiFetch('/api/admin/vegetables'),
+        apiFetch('/api/admin/settings'),
+        apiFetch('/api/admin/orders/summary'),
+      ]);
+      setOrders(ordRes.orders || []);
+      setB2bOrders(b2bRes.b2b_orders || []);
+      setVegetables(vegRes.vegetables || []);
+      setSettings(setRes.settings || null);
+      if (sumRes) {
+        setSummary(sumRes);
+        if (!lastSeenIdRef.current) lastSeenIdRef.current = sumRes.latest_id || 0;
+      }
+      setDirtyRates(false);
+    } catch (err) {
+      if (err.message.includes('401') || err.message.toLowerCase().includes('authentication')) {
+        handleUnauthorized();
+      }
+    }
   }
 
   useEffect(() => {
@@ -159,10 +210,61 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
   }, [orderFilter, routeFilter, authenticated]);
 
   useEffect(() => {
+    const onWinClick = async () => {
+      const ok = await unlockAdminAudio();
+      if (ok) setAudioRunning(true);
+    };
+    window.addEventListener('click', onWinClick);
+    return () => window.removeEventListener('click', onWinClick);
+  }, []);
+
+  useEffect(() => {
     if (!authenticated) return;
+
+    async function pollSummary() {
+      try {
+        const sum = await apiFetch('/api/admin/orders/summary');
+        setSummary(sum);
+        const pending = Number(sum.pending_count || 0);
+        document.title =
+          pending > 0 ? `(${pending}) New orders - Azeez Mart Admin` : 'Azeez Mart Admin';
+
+        if (lastSeenIdRef.current > 0 && sum.latest_id > lastSeenIdRef.current) {
+          const diff = sum.latest_id - lastSeenIdRef.current;
+          lastSeenIdRef.current = sum.latest_id;
+          setNewOrderBannerCount((c) => c + diff);
+          playFourToneChime();
+
+          const params = new URLSearchParams();
+          if (orderFilter) params.set('order_status', orderFilter);
+          if (routeFilter) params.set('locality', routeFilter);
+          const qs = params.toString() ? `?${params.toString()}` : '';
+          apiFetch(`/api/admin/orders${qs}`)
+            .then((res) => setOrders(res.orders || []))
+            .catch(() => {});
+
+          if (document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+            try {
+              new Notification('New Azeez Mart Order!', {
+                body: `${diff} new order(s) waiting in your dashboard.`,
+                icon: '/icons/icon-192.png',
+              });
+            } catch {
+              // ignore
+            }
+          }
+        } else if (lastSeenIdRef.current === 0 && sum.latest_id > 0) {
+          lastSeenIdRef.current = sum.latest_id;
+        }
+      } catch (err) {
+        if (err.message.includes('401') || err.message.toLowerCase().includes('authentication')) {
+          handleUnauthorized();
+        }
+      }
+    }
+
     const base = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
-    const qs = pin.trim() ? `?pin=${encodeURIComponent(pin.trim())}` : '';
-    const es = new EventSource(`${base}/api/events/orders${qs}`, { withCredentials: true });
+    const es = new EventSource(`${base}/api/events/orders`, { withCredentials: true });
 
     es.addEventListener('new_order', (e) => {
       try {
@@ -171,17 +273,21 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
           if (prev.some((o) => o.id === order.id)) return prev;
           return [order, ...prev];
         });
-        setUnreadOrders((c) => c + 1);
-        playOrderChime();
+        if (order.id > lastSeenIdRef.current) {
+          lastSeenIdRef.current = order.id;
+        }
+        setNewOrderBannerCount((c) => c + 1);
+        playFourToneChime();
+        pollSummary();
         showToast(`New Order ${order.order_number} from ${order.customer_name} (₹${order.total_amount})`);
-        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        if (document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
           try {
             new Notification(`New Azeez Mart Order ${order.order_number}`, {
               body: `${order.customer_name} (${order.locality}) • ₹${order.total_amount} (${order.payment_method})`,
               icon: '/icons/icon-192.png',
             });
           } catch {
-            // ignore notification errors on unsupported browsers
+            // ignore
           }
         }
       } catch {
@@ -193,13 +299,32 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
       try {
         const updated = JSON.parse(e.data);
         setOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
+        pollSummary();
       } catch {
         // ignore malformed SSE payload
       }
     });
 
-    return () => es.close();
-  }, [authenticated]);
+    const summaryInterval = setInterval(pollSummary, 8000);
+    const onVis = () => {
+      if (!document.hidden) pollSummary();
+    };
+    document.addEventListener('visibilitychange', onVis);
+
+    return () => {
+      es.close();
+      clearInterval(summaryInterval);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [authenticated, orderFilter, routeFilter]);
+
+  useEffect(() => {
+    if (!authenticated || muted || summary.pending_count <= 0) return;
+    const repeatTimer = setInterval(() => {
+      playFourToneChime();
+    }, 10000);
+    return () => clearInterval(repeatTimer);
+  }, [authenticated, muted, summary.pending_count]);
 
   const filteredVegetables = useMemo(() => {
     const q = rateSearch.trim().toLowerCase();
@@ -216,10 +341,13 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
     if (e) e.preventDefault();
     setLoginError('');
     setLoggingIn(true);
+    unlockAdminAudio().then((ok) => {
+      if (ok) setAudioRunning(true);
+    });
     try {
       await apiFetch('/api/admin/login', {
         method: 'POST',
-        body: JSON.stringify({ name: adminName.trim(), pin }),
+        body: JSON.stringify({ pin }),
       });
       setAuthenticated(true);
       setPin('');
@@ -233,8 +361,7 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
 
   async function handleLogout() {
     await apiFetch('/api/admin/logout', { method: 'POST' });
-    setAuthenticated(false);
-    if (onLogout) onLogout();
+    handleUnauthorized();
   }
 
   async function updateOrder(orderId, patch) {
@@ -397,7 +524,7 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
           <div class="text-center">
             <h1 class="text-lg font-extrabold text-slate-900">Store Owner Login</h1>
             <p class="mt-1 text-xs text-slate-500">
-              Sign in as Store Admin to manage orders &amp; mandi rates
+              Enter your Admin PIN to manage orders &amp; mandi rates
             </p>
           </div>
 
@@ -414,29 +541,16 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
             </div>
           )}
 
-          <div class="mt-4 space-y-3">
-            <div>
-              <label class="mb-1 block text-xs font-semibold text-slate-600">Admin Name</label>
-              <input
-                type="text"
-                required
-                placeholder="Ashfag"
-                value={adminName}
-                onInput={(e) => setAdminName(e.currentTarget.value)}
-                class="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm font-semibold focus:border-green-600 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label class="mb-1 block text-xs font-semibold text-slate-600">Password / PIN</label>
-              <input
-                type="password"
-                required
-                placeholder="Enter Password"
-                value={pin}
-                onInput={(e) => setPin(e.currentTarget.value)}
-                class="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-center text-base tracking-widest focus:border-green-600 focus:outline-none"
-              />
-            </div>
+          <div class="mt-4">
+            <label class="mb-1 block text-xs font-semibold text-slate-600">Admin PIN</label>
+            <input
+              type="password"
+              required
+              placeholder="Enter Admin PIN"
+              value={pin}
+              onInput={(e) => setPin(e.currentTarget.value)}
+              class="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-center text-base tracking-widest focus:border-green-600 focus:outline-none"
+            />
           </div>
 
           <button
@@ -465,22 +579,19 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
       <header class="sticky top-0 z-30 border-b border-slate-200 bg-green-800 text-white">
         <div class="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
           <div class="flex items-center gap-2">
-            <h1 class="text-base font-extrabold">Mohamed Ashfag • Owner Dashboard</h1>
-            <span class="hidden rounded-full bg-green-900/50 px-2.5 py-0.5 text-[11px] font-medium text-green-100 sm:inline">
-              WhatsApp: +91 9025519125
-            </span>
+            <h1 class="text-base font-extrabold">Azeez Mart • Owner Dashboard</h1>
           </div>
           <div class="flex items-center gap-2">
             <button
               type="button"
-              onClick={enableSoundAndPushAlerts}
+              onClick={() => handleToggleMute(!muted)}
               class={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${
-                alertsEnabled
-                  ? 'bg-amber-400 text-slate-900 hover:bg-amber-300'
-                  : 'bg-green-900/60 text-green-100 hover:bg-green-900'
+                muted
+                  ? 'bg-slate-700 text-slate-200'
+                  : 'bg-amber-400 text-slate-900 hover:bg-amber-300'
               }`}
             >
-              {alertsEnabled ? '🔔 Alerts On' : 'Enable Sound & Push Alerts'}
+              {muted ? '🔇 Muted' : '🔔 Sound ON'}
             </button>
             <button
               type="button"
@@ -505,6 +616,7 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
             { id: 'orders', label: `Orders (${orders.length})` },
             { id: 'b2b', label: `B2B Bulk (${b2bOrders.length})` },
             { id: 'rates', label: `Daily Rates & Stock (${vegetables.length})` },
+            { id: 'alerts', label: 'Alerts' },
             { id: 'settings', label: 'Store Settings' },
           ].map((t) => (
             <button
@@ -512,7 +624,7 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
               key={t.id}
               onClick={() => {
                 setTab(t.id);
-                if (t.id === 'orders') setUnreadOrders(0);
+                if (t.id === 'orders') setNewOrderBannerCount(0);
               }}
               class={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
                 tab === t.id
@@ -521,9 +633,9 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
               }`}
             >
               <span>{t.label}</span>
-              {t.id === 'orders' && unreadOrders > 0 && (
+              {t.id === 'orders' && summary.pending_count > 0 && (
                 <span class="rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-900">
-                  +{unreadOrders}
+                  {summary.pending_count}
                 </span>
               )}
             </button>
@@ -538,12 +650,55 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
       )}
 
       <main class="mx-auto max-w-5xl px-4 pt-4">
+        {!audioRunning && !muted && (
+          <button
+            type="button"
+            onClick={async () => {
+              const ok = await unlockAdminAudio();
+              setAudioRunning(ok);
+              playFourToneChime();
+            }}
+            class="mb-3 w-full rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-center text-xs font-bold text-amber-900 hover:bg-amber-100"
+          >
+            🔔 Tap to turn ON the new-order sound
+          </button>
+        )}
+
+        {newOrderBannerCount > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              setTab('orders');
+              setOrderFilter('');
+              setNewOrderBannerCount(0);
+            }}
+            class="mb-3 w-full rounded-xl bg-green-600 px-4 py-2.5 text-center text-xs font-extrabold text-white shadow hover:bg-green-700"
+          >
+            {newOrderBannerCount} new order(s) received, tap to view
+          </button>
+        )}
+
+        {/* Stats Row */}
+        <div class="mb-4 grid grid-cols-3 gap-2.5">
+          <div class="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+            <p class="text-[11px] font-semibold uppercase text-slate-500">Waiting</p>
+            <p class="mt-0.5 text-xl font-extrabold text-amber-600">{summary.pending_count}</p>
+          </div>
+          <div class="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+            <p class="text-[11px] font-semibold uppercase text-slate-500">Today&apos;s orders</p>
+            <p class="mt-0.5 text-xl font-extrabold text-slate-900">{summary.today_orders}</p>
+          </div>
+          <div class="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+            <p class="text-[11px] font-semibold uppercase text-slate-500">Today&apos;s sales</p>
+            <p class="mt-0.5 text-xl font-extrabold text-green-700">₹{summary.today_revenue}</p>
+          </div>
+        </div>
         {/* LIVE ORDERS TAB */}
         {tab === 'orders' && (
           <div class="space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex flex-wrap gap-1.5">
-                {['', 'Pending', 'Confirmed', 'Packed', 'Shipped', 'Out for Delivery', 'Delivered', 'Cancelled'].map(
+                {['', 'Pending', 'Confirmed', 'Packed', 'Out for Delivery', 'Delivered', 'Cancelled'].map(
                   (st) => (
                     <button
                       type="button"
@@ -594,17 +749,31 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
               </div>
             ) : (
               <div class="grid gap-3 md:grid-cols-2">
-                {orders.map((order) => (
+                {orders.map((order) => {
+                  const isPending = order.order_status === 'Pending' || order.order_status === 'Ordered';
+                  return (
                   <div
                     key={order.id}
-                    class="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+                    class={`flex flex-col justify-between rounded-2xl border bg-white p-4 shadow-sm ${
+                      isPending ? 'border-amber-400 ring-2 ring-amber-400/60' : 'border-slate-200'
+                    }`}
                   >
                     <div>
                       <div class="flex items-start justify-between gap-2">
                         <div>
-                          <p class="text-sm font-extrabold text-slate-900">{order.order_number}</p>
+                          <div class="flex items-center gap-1.5">
+                            <p class="text-sm font-extrabold text-slate-900">{order.order_number}</p>
+                            {isPending && (
+                              <span class="rounded bg-amber-400 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-900">
+                                NEW
+                              </span>
+                            )}
+                          </div>
                           <p class="text-xs text-slate-500">
                             {order.delivery_slot} • {order.payment_method}
+                          </p>
+                          <p class="text-[11px] text-slate-400">
+                            {formatOrderDateTime(order.created_at)}
                           </p>
                         </div>
                         <div class="flex items-center gap-1.5">
@@ -677,13 +846,20 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
                         >
                           Notify Customer on WhatsApp
                         </a>
+                        <button
+                          type="button"
+                          onClick={() => printDeliverySlip(order)}
+                          class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                        >
+                          Print delivery slip
+                        </button>
                       </div>
 
                       <div class="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
                         {[
                           { s: 'Confirmed', label: 'Confirm' },
                           { s: 'Packed', label: 'Packed' },
-                          { s: 'Shipped', label: 'Shipped' },
+                          { s: 'Out for Delivery', label: 'Out for delivery' },
                           { s: 'Delivered', label: 'Delivered' },
                           { s: 'Cancelled', label: 'Cancel' },
                         ].map((btn) => (
@@ -700,7 +876,8 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
                       </div>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1077,6 +1254,16 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
               </div>
             </form>
           </div>
+        )}
+
+        {/* ALERTS TAB */}
+        {tab === 'alerts' && (
+          <AdminAlerts
+            muted={muted}
+            onToggleMute={handleToggleMute}
+            onUnauthorized={handleUnauthorized}
+            showToast={showToast}
+          />
         )}
 
         {/* STORE SETTINGS TAB */}

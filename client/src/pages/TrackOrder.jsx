@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { apiFetch, formatWeight } from '../api';
 import { RefreshIcon, SearchIcon } from '../components/Icons';
 
-const STEPS = ['Ordered', 'Confirmed', 'Packed', 'Shipped', 'Delivered'];
+const STEPS = ['Ordered', 'Confirmed', 'Packed', 'Out for Delivery', 'Delivered'];
 
 function getStepIndex(status) {
   if (status === 'Delivered') return 4;
@@ -108,6 +108,32 @@ export default function TrackOrder({ onNavigate }) {
     return () => es.close();
   }, []);
 
+  useEffect(() => {
+    if (!query) return;
+    const hasActive = orders.some(
+      (o) => o.order_status !== 'Delivered' && o.order_status !== 'Cancelled'
+    );
+    if (!hasActive) return;
+    const timer = setInterval(() => {
+      runSearch(query);
+    }, 20000);
+    return () => clearInterval(timer);
+  }, [orders, query]);
+
+  async function handleCancelOrder(orderNumber) {
+    if (!window.confirm(`Cancel order ${orderNumber}?`)) return;
+    try {
+      const res = await apiFetch(`/api/orders/${encodeURIComponent(orderNumber)}/cancel`, {
+        method: 'POST',
+      });
+      setOrders((prev) =>
+        prev.map((o) => (o.order_number === orderNumber ? res.order : o))
+      );
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
   function handleSubmit(e) {
     e.preventDefault();
     runSearch(query);
@@ -199,10 +225,12 @@ export default function TrackOrder({ onNavigate }) {
                 <p class="font-semibold text-slate-800">
                   {order.customer_name} ({order.phone})
                 </p>
-                <p class="mt-0.5">
-                  {order.address}
-                  {order.landmark ? ` • Near ${order.landmark}` : ''}
-                </p>
+                {(order.address || order.landmark) && (
+                  <p class="mt-0.5">
+                    {order.address}
+                    {order.landmark ? ` • Near ${order.landmark}` : ''}
+                  </p>
+                )}
 
                 <ul class="mt-3 space-y-1">
                   {(order.items || []).map((it) => (
@@ -221,6 +249,18 @@ export default function TrackOrder({ onNavigate }) {
                   </span>
                   <span>₹{order.total_amount}</span>
                 </div>
+
+                {(order.order_status === 'Pending' || order.order_status === 'Ordered') && (
+                  <div class="mt-3 border-t border-slate-100 pt-2.5 text-right">
+                    <button
+                      type="button"
+                      onClick={() => handleCancelOrder(order.order_number)}
+                      class="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100"
+                    >
+                      Cancel this order
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           ))}
