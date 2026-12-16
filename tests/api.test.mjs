@@ -272,3 +272,146 @@ test('SMS mode never leaks OTP and locks after 5 wrong attempts', async () => {
     await srv.stop();
   }
 });
+
+test('SSE /api/events/orders auth (401/401/200), all /api/admin/* routes 401 for customer, unknown area 400, and AZM-/HV- tracking', async () => {
+  const srv = await startTempServer();
+  try {
+    // Register customer
+    const cust = await fetch(`${srv.base}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Test Cust',
+        phone: '9333444555',
+        area: 'Vadakarai (Periyakulam)',
+        address: '10 Test Street',
+      }),
+    }).then((r) => r.json());
+
+    // 1. SSE /api/events/orders: no cookie -> 401, customer token -> 401, owner cookie -> 200
+    const sseNoAuth = await fetch(`${srv.base}/api/events/orders`);
+    assert.equal(sseNoAuth.status, 401);
+
+    const sseCust = await fetch(`${srv.base}/api/events/orders`, {
+      headers: { Authorization: `Bearer ${cust.token}` },
+    });
+    assert.equal(sseCust.status, 401);
+
+    const adminLogin = await fetch(`${srv.base}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: '5678' }),
+    });
+    assert.equal(adminLogin.status, 200);
+    const adminCookie = adminLogin.headers.get('set-cookie').split(';')[0];
+
+    const sseCtrl = new AbortController();
+    const sseOwner = await fetch(`${srv.base}/api/events/orders`, {
+      headers: { Cookie: adminCookie },
+      signal: sseCtrl.signal,
+    });
+    assert.equal(sseOwner.status, 200);
+    assert.equal(sseOwner.headers.get('cache-control'), 'no-cache, no-transform');
+    assert.equal(sseOwner.headers.get('x-accel-buffering'), 'no');
+    sseCtrl.abort();
+
+    // 2. Customer token gets 401 on EVERY /api/admin/* route
+    const adminRoutes = [
+      ['GET', '/api/admin/orders'],
+      ['GET', '/api/admin/orders/summary'],
+      ['PATCH', '/api/admin/orders/1'],
+      ['PATCH', '/api/admin/orders/1/status'],
+      ['GET', '/api/admin/vegetables'],
+      ['POST', '/api/admin/vegetables'],
+      ['PATCH', '/api/admin/products/1'],
+      ['PUT', '/api/admin/products/1'],
+      ['PATCH', '/api/admin/vegetables/bulk'],
+      ['DELETE', '/api/admin/vegetables/1'],
+      ['GET', '/api/admin/b2b-orders'],
+      ['GET', '/api/admin/settings'],
+      ['PUT', '/api/admin/settings'],
+      ['GET', '/api/admin/push/key'],
+      ['POST', '/api/admin/push/subscribe'],
+      ['POST', '/api/admin/push/unsubscribe'],
+      ['GET', '/api/admin/notifications'],
+      ['POST', '/api/admin/notifications/test'],
+    ];
+    for (const [method, route] of adminRoutes) {
+      const r = await fetch(`${srv.base}${route}`, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cust.token}`,
+        },
+        body: method === 'GET' ? undefined : JSON.stringify({}),
+      });
+      assert.equal(r.status, 401, `Expected 401 for customer on ${method} ${route}`);
+    }
+
+    // 3. Unknown area rejected with 400 and exact error text
+    const cat = await fetch(`${srv.base}/api/catalog`).then((r) => r.json());
+    const veg = cat.vegetables[0];
+    const badAreaRes = await fetch(`${srv.base}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${cust.token}`,
+      },
+      body: JSON.stringify({
+        name: 'Test Cust',
+        locality: 'Unknown Mars Colony',
+        address: '10 Test Street',
+        delivery_slot: 'Morning Fresh: 7:00 AM – 10:00 AM',
+        payment_method: 'COD',
+        items: [{ product_id: veg.id, weight_grams: 1000, quantity: 2 }],
+      }),
+    });
+    assert.equal(badAreaRes.status, 400);
+    const badAreaBody = await badAreaRes.json();
+    assert.equal(badAreaBody.error, 'Please select a valid Periyakulam delivery area.');
+
+    // 4. Tracking works for AZM- and legacy HV- order numbers
+    const validLocality = cat.settings.areas[0]?.name || 'Vadakarai (Periyakulam)';
+    const okOrder = await fetch(`${srv.base}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${cust.token}`,
+      },
+      body: JSON.stringify({
+        name: 'Test Cust',
+        locality: validLocality,
+        address: '10 Test Street',
+        delivery_slot: 'Morning Fresh: 7:00 AM – 10:00 AM',
+        payment_method: 'COD',
+        items: [{ product_id: veg.id, weight_grams: 1000, quantity: 2 }],
+      }),
+    }).then((r) => r.json());
+    assert.ok(okOrder.order_number.startsWith('AZM-'));
+
+    const trackAzm = await fetch(`${srv.base}/api/orders/track/${okOrder.order_number}`, {
+      headers: { Authorization: `Bearer ${cust.token}` },
+    }).then((r) => r.json());
+    assert.equal(trackAzm.orders.length, 1);
+    assert.equal(trackAzm.orders[0].order_number, okOrder.order_number);
+
+    // Insert legacy HV-999 directly into temp DB and verify tracking works for HV- too
+    const { DatabaseSync } = await import('node:sqlite');
+    const tempDb = new DatabaseSync(srv.dbPath);
+    tempDb
+      .prepare(
+        `INSERT INTO orders (order_number, customer_id, customer_name, phone, address, locality, delivery_slot, payment_method, subtotal, delivery_fee, total_amount)
+         VALUES ('HV-999', 1, 'Test Cust', '9333444555', '10 Test Street', ?, 'Morning Fresh: 7:00 AM – 10:00 AM', 'COD', 100, 0, 100)`
+      )
+      .run(validLocality);
+    tempDb.close();
+
+    const trackHv = await fetch(`${srv.base}/api/orders/track/HV-999`, {
+      headers: { Authorization: `Bearer ${cust.token}` },
+    }).then((r) => r.json());
+    assert.equal(trackHv.orders.length, 1);
+    assert.equal(trackHv.orders[0].order_number, 'HV-999');
+  } finally {
+    await srv.stop();
+  }
+});

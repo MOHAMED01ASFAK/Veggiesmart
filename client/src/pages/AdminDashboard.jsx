@@ -275,21 +275,21 @@ export default function AdminDashboard({ onNavigate }) {
         });
         if (order.id > lastSeenIdRef.current) {
           lastSeenIdRef.current = order.id;
-        }
-        setNewOrderBannerCount((c) => c + 1);
-        playFourToneChime();
-        pollSummary();
-        showToast(`New Order ${order.order_number} from ${order.customer_name} (₹${order.total_amount})`);
-        if (document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-          try {
-            new Notification(`New Azeez Mart Order ${order.order_number}`, {
-              body: `${order.customer_name} (${order.locality}) • ₹${order.total_amount} (${order.payment_method})`,
-              icon: '/icons/icon-192.png',
-            });
-          } catch {
-            // ignore
+          setNewOrderBannerCount((c) => c + 1);
+          playFourToneChime();
+          showToast(`New Order ${order.order_number} from ${order.customer_name} (₹${order.total_amount})`);
+          if (document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+            try {
+              new Notification(`New Azeez Mart Order ${order.order_number}`, {
+                body: `${order.customer_name} (${order.locality}) • ₹${order.total_amount} (${order.payment_method})`,
+                icon: '/icons/icon-192.png',
+              });
+            } catch {
+              // ignore
+            }
           }
         }
+        pollSummary();
       } catch {
         // ignore malformed SSE payload
       }
@@ -1410,10 +1410,10 @@ export default function AdminDashboard({ onNavigate }) {
               </div>
             </div>
 
-            {/* Hometown Areas */}
+            {/* Periyakulam Areas */}
             <div class="border-t border-slate-100 pt-3">
               <div class="flex items-center justify-between">
-                <h3 class="text-sm font-bold text-slate-900">Hometown Areas / Pincodes Served</h3>
+                <h3 class="text-sm font-bold text-slate-900">Periyakulam Areas / Pincodes Served</h3>
                 <button
                   type="button"
                   onClick={() =>

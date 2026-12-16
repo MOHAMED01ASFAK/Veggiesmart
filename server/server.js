@@ -19,7 +19,6 @@ import {
   verifyPinValue,
 } from './auth.js';
 import db, { closeDb, getPublicSettings, runTransaction, setSetting } from './db.js';
-import { requireAdminPin } from './middleware/adminAuth.js';
 import {
   dispatchOrderNotifications,
   getNotificationStatus,
@@ -1009,8 +1008,8 @@ function handleUpdateOrder(req, res) {
   res.json({ order: updated });
 }
 
-app.patch('/api/admin/orders/:id', requireAdminPin, handleUpdateOrder);
-app.patch('/api/admin/orders/:id/status', requireAdminPin, handleUpdateOrder);
+app.patch('/api/admin/orders/:id', requireOwner, handleUpdateOrder);
+app.patch('/api/admin/orders/:id/status', requireOwner, handleUpdateOrder);
 
 // Admin Products / Vegetables
 function handleUpdateProduct(req, res) {
@@ -1066,8 +1065,8 @@ function handleUpdateProduct(req, res) {
   res.json({ product });
 }
 
-app.patch('/api/admin/products/:id', requireAdminPin, handleUpdateProduct);
-app.put('/api/admin/products/:id', requireAdminPin, handleUpdateProduct);
+app.patch('/api/admin/products/:id', requireOwner, handleUpdateProduct);
+app.put('/api/admin/products/:id', requireOwner, handleUpdateProduct);
 
 app.get('/api/admin/vegetables', requireOwner, (_req, res) => {
   const vegetables = db
@@ -1113,7 +1112,7 @@ app.post('/api/admin/vegetables', requireOwner, (req, res) => {
   res.status(201).json({ vegetable: created });
 });
 
-app.patch('/api/admin/vegetables/bulk', requireAdminPin, (req, res) => {
+app.patch('/api/admin/vegetables/bulk', requireOwner, (req, res) => {
   const updates = req.body?.updates;
   if (!Array.isArray(updates) || updates.length === 0) {
     return res.status(400).json({ error: 'No updates provided.' });
@@ -1138,7 +1137,7 @@ app.patch('/api/admin/vegetables/bulk', requireAdminPin, (req, res) => {
   res.json({ vegetables });
 });
 
-app.delete('/api/admin/vegetables/:id', requireAdminPin, (req, res) => {
+app.delete('/api/admin/vegetables/:id', requireOwner, (req, res) => {
   db.prepare('DELETE FROM vegetables WHERE id = ?').run(Number(req.params.id));
   broadcastCatalogEvent('catalog_update', { deleted_id: Number(req.params.id) });
   res.json({ ok: true });
@@ -1289,6 +1288,9 @@ if (fs.existsSync(CLIENT_DIST)) {
 }
 
 const server = app.listen(PORT, () => {
+  if (process.env.NODE_ENV === 'production' && !String(process.env.ADMIN_PIN || '').trim()) {
+    console.error('ERROR: ADMIN_PIN is not set in production. Set ADMIN_PIN in environment variables to enable owner login.');
+  }
   console.log(`Azeez Mart server running on http://localhost:${PORT}`);
 });
 

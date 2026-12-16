@@ -3,7 +3,7 @@ const catalogClients = new Set();
 
 function initSseResponse(res) {
   res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
   if (typeof res.flushHeaders === 'function') {
@@ -18,12 +18,12 @@ function subscribeStream(clients, req, res, initialEvent = 'connected') {
 
   const keepAlive = setInterval(() => {
     try {
-      res.write(': ping\n\n');
+      res.write(':keepalive\n\n');
     } catch {
       clearInterval(keepAlive);
       clients.delete(res);
     }
-  }, 25000);
+  }, 20000);
 
   req.on('close', () => {
     clearInterval(keepAlive);

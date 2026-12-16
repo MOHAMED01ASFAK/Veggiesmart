@@ -162,7 +162,7 @@ export default function TrackOrder({ onNavigate }) {
             <SearchIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder="Enter 10-digit Mobile or Order No. (e.g. HV-1001)"
+              placeholder="Enter 10-digit Mobile or Order No. (e.g. AZM-1001)"
               value={query}
               onInput={(e) => setQuery(e.currentTarget.value)}
               class="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-sm focus:border-green-600 focus:outline-none"

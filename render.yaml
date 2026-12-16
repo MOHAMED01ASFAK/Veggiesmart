@@ -32,7 +32,7 @@ services:
       - key: CLIENT_ORIGIN
         sync: false
       - key: OWNER_WHATSAPP
-        value: "919025519125"
+        sync: false
       - key: WHATSAPP_PROVIDER
         sync: false
       - key: CALLMEBOT_APIKEY

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'apna-mandi-v38';
+const CACHE_NAME = 'azeez-mart-v41';
 const SHELL_ASSETS = ['/', '/index.html', '/manifest.json', '/favicon.svg', '/icons/icon-192.png'];
 
 self.addEventListener('install', (event) => {

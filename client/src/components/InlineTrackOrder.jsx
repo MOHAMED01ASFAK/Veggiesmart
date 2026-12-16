@@ -41,7 +41,7 @@ export default function InlineTrackOrder({ defaultPhone, onNavigate }) {
             </h3>
             <p class="text-xs text-gray-500 sm:text-sm">
               Enter your registered mobile number or Order ID (e.g.,{' '}
-              <span class="font-mono font-bold text-azeez-purple">HV-1001</span>) to view your live
+              <span class="font-mono font-bold text-azeez-purple">AZM-1001</span>) to view your live
               status.
             </p>
           </div>
@@ -50,7 +50,7 @@ export default function InlineTrackOrder({ defaultPhone, onNavigate }) {
             <input
               type="text"
               required
-              placeholder="Phone or HV-1001..."
+              placeholder="Phone or AZM-1001..."
               value={query}
               onInput={(e) => setQuery(e.currentTarget.value)}
               class="w-full flex-1 rounded-full border border-emerald-200 px-4 py-2.5 text-sm focus:border-azeez-green focus:outline-none md:w-52"
