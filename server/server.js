@@ -19,7 +19,14 @@ import {
   verifyPinValue,
 } from './auth.js';
 import db, { closeDb, getPublicSettings, runTransaction, setSetting } from './db.js';
+import { requireAdminPin } from './middleware/adminAuth.js';
 import { seedDatabase } from './seed.js';
+import {
+  broadcastCatalogEvent,
+  broadcastOrderEvent,
+  subscribeCatalog,
+  subscribeOrders,
+} from './services/realtime.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 for (const envFile of [path.join(__dirname, '.env'), path.resolve(__dirname, '../.env')]) {
@@ -59,6 +66,9 @@ const VALID_ORDER_STATUSES = new Set([
 const VALID_PAYMENT_STATUSES = new Set(['Pending', 'Paid']);
 
 const VALID_SLOTS = new Set([
+  'Morning Fresh: 7:00 AM – 10:00 AM',
+  'Midday Express: 11:00 AM – 2:00 PM',
+  'Evening Mandi: 5:00 PM – 8:00 PM',
   'Morning 7 AM – 10 AM',
   'Evening 5 PM – 8 PM',
   'Morning 7:00 AM - 10:00 AM',
@@ -88,7 +98,65 @@ function generateNextOrderNumber() {
   const row = db
     .prepare("SELECT COALESCE(MAX(id), 0) AS max_id FROM orders")
     .get();
-  return `HV-${1001 + Number(row?.max_id || 0)}`;
+  return `AZM-${1001 + Number(row?.max_id || 0)}`;
+}
+
+function formatWeightLabel(grams) {
+  if (grams >= 1000) {
+    const kg = grams / 1000;
+    return `${Number.isInteger(kg) ? kg : kg.toFixed(1)}kg`;
+  }
+  return `${grams}g`;
+}
+
+function formatWhatsAppOrderBill(order, storeName = 'Azeez Mart') {
+  const itemLines = (order.items || [])
+    .map(
+      (it) =>
+        `• ${it.product_name} (${formatWeightLabel(it.weight_grams)}) x ${it.quantity} = ₹${it.subtotal}`
+    )
+    .join('\n');
+  return [
+    `*${storeName} — New Order ${order.order_number}*`,
+    `Customer: ${order.customer_name}`,
+    `Phone: +91 ${order.phone}`,
+    `Periyakulam Area: ${order.locality}`,
+    `Address: ${order.address}${order.landmark ? ` (Near ${order.landmark})` : ''}`,
+    `Delivery Slot: ${order.delivery_slot}`,
+    '',
+    '*Items:*',
+    itemLines,
+    '',
+    `Subtotal: ₹${order.subtotal}`,
+    `Delivery: ${order.delivery_fee === 0 ? 'FREE' : `₹${order.delivery_fee}`}`,
+    `*Total (${order.payment_method}): ₹${order.total_amount}*`,
+  ].join('\n');
+}
+
+async function sendWhatsAppCloudAlert(billText) {
+  const token = process.env.WHATSAPP_TOKEN;
+  const phoneId = process.env.WHATSAPP_PHONE_ID;
+  const ownerWhatsapp = String(process.env.OWNER_WHATSAPP || '').replace(/\D/g, '');
+  if (!token || !phoneId || !ownerWhatsapp) return;
+
+  const target = ownerWhatsapp.length === 10 ? `91${ownerWhatsapp}` : ownerWhatsapp;
+  try {
+    await fetch(`https://graph.facebook.com/v21.0/${phoneId}/messages`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        to: target,
+        type: 'text',
+        text: { body: billText },
+      }),
+    });
+  } catch {
+    // Never block order flow if WhatsApp Cloud API fails
+  }
 }
 
 function attachOrderItems(orders) {
@@ -177,6 +245,10 @@ function serializePackWeights(raw) {
   }
   return JSON.stringify(['250g', '500g', '1kg']);
 }
+
+// Real-time Server-Sent Events (SSE)
+app.get('/api/events/orders', requireAdminPin, subscribeOrders);
+app.get('/api/events/catalog', subscribeCatalog);
 
 // Public catalog + settings (customers only receive in-stock items)
 app.get('/api/catalog', (req, res) => {
@@ -526,12 +598,22 @@ app.post('/api/orders', (req, res) => {
       db.prepare('SELECT * FROM orders WHERE id = ?').get(insertedOrderId),
     ])[0];
 
-    // Fire-and-forget Telegram notification
+    const billText = formatWhatsAppOrderBill(created, currentSettings.store_name || 'Azeez Mart');
+    const rawOwnerWa = String(
+      process.env.OWNER_WHATSAPP || currentSettings.owner_whatsapp || '919025519125'
+    ).replace(/\D/g, '');
+    const ownerTarget = rawOwnerWa.length === 10 ? `91${rawOwnerWa}` : rawOwnerWa;
+    const ownerWhatsappUrl = `https://wa.me/${ownerTarget}?text=${encodeURIComponent(billText)}`;
+
+    // Fire-and-forget WhatsApp Cloud API, Telegram, and SSE owner notification
+    sendWhatsAppCloudAlert(billText);
     sendTelegramOrderAlert(created);
+    broadcastOrderEvent('new_order', created);
 
     res.status(201).json({
       order_number: created.order_number,
       order: created,
+      ownerWhatsappUrl,
     });
   } catch (err) {
     console.error('Order creation error:', err);
@@ -545,7 +627,11 @@ function queryScopedOrders(rawQuery, authUser) {
   const digits = q.replace(/\D/g, '');
   const isOwner = authUser.role === 'owner';
 
-  if (!q.toUpperCase().startsWith('HV-') && digits.length >= 10) {
+  if (
+    !q.toUpperCase().startsWith('HV-') &&
+    !q.toUpperCase().startsWith('AZM-') &&
+    digits.length >= 10
+  ) {
     const normalizedPhone = digits.slice(-10);
     if (!isOwner && normalizedPhone !== authUser.phone) {
       return [];
@@ -691,11 +777,19 @@ function handleUpdateOrder(req, res) {
     db.prepare('SELECT * FROM orders WHERE id = ?').get(existing.id),
   ])[0];
 
+  broadcastOrderEvent('order_updated', updated);
+  broadcastCatalogEvent('order_status', {
+    id: updated.id,
+    order_number: updated.order_number,
+    order_status: updated.order_status,
+    payment_status: updated.payment_status,
+  });
+
   res.json({ order: updated });
 }
 
-app.patch('/api/admin/orders/:id', requireAdmin, handleUpdateOrder);
-app.patch('/api/admin/orders/:id/status', requireAdmin, handleUpdateOrder);
+app.patch('/api/admin/orders/:id', requireAdminPin, handleUpdateOrder);
+app.patch('/api/admin/orders/:id/status', requireAdminPin, handleUpdateOrder);
 
 // Admin Products / Vegetables
 function handleUpdateProduct(req, res) {
@@ -747,11 +841,12 @@ function handleUpdateProduct(req, res) {
   );
 
   const product = formatProductRow(db.prepare('SELECT * FROM vegetables WHERE id = ?').get(id));
+  broadcastCatalogEvent('catalog_update', { product_id: product.id });
   res.json({ product });
 }
 
-app.patch('/api/admin/products/:id', requireOwner, handleUpdateProduct);
-app.put('/api/admin/products/:id', requireOwner, handleUpdateProduct);
+app.patch('/api/admin/products/:id', requireAdminPin, handleUpdateProduct);
+app.put('/api/admin/products/:id', requireAdminPin, handleUpdateProduct);
 
 app.get('/api/admin/vegetables', requireOwner, (_req, res) => {
   const vegetables = db
@@ -793,10 +888,11 @@ app.post('/api/admin/vegetables', requireOwner, (req, res) => {
   const created = formatProductRow(
     db.prepare('SELECT * FROM vegetables WHERE id = ?').get(info.lastInsertRowid)
   );
+  broadcastCatalogEvent('catalog_update', { product_id: created.id });
   res.status(201).json({ vegetable: created });
 });
 
-app.patch('/api/admin/vegetables/bulk', requireAdmin, (req, res) => {
+app.patch('/api/admin/vegetables/bulk', requireAdminPin, (req, res) => {
   const updates = req.body?.updates;
   if (!Array.isArray(updates) || updates.length === 0) {
     return res.status(400).json({ error: 'No updates provided.' });
@@ -815,12 +911,15 @@ app.patch('/api/admin/vegetables/bulk', requireAdmin, (req, res) => {
   });
   const vegetables = db
     .prepare('SELECT * FROM vegetables ORDER BY sort_order ASC, id ASC')
-    .all();
+    .all()
+    .map(formatProductRow);
+  broadcastCatalogEvent('catalog_update', { bulk: true });
   res.json({ vegetables });
 });
 
-app.delete('/api/admin/vegetables/:id', requireAdmin, (req, res) => {
+app.delete('/api/admin/vegetables/:id', requireAdminPin, (req, res) => {
   db.prepare('DELETE FROM vegetables WHERE id = ?').run(Number(req.params.id));
+  broadcastCatalogEvent('catalog_update', { deleted_id: Number(req.params.id) });
   res.json({ ok: true });
 });
 

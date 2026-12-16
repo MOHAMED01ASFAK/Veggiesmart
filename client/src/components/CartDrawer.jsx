@@ -4,6 +4,7 @@ import {
   buildUpiLink,
   buildWhatsAppReceiptUrl,
   calcWeightPrice,
+  DELIVERY_SLOTS,
   formatWeight,
   getShopWhatsApp,
   PERIYAKULAM_ZONES,
@@ -19,7 +20,7 @@ function loadSavedCustomer() {
   }
 }
 
-const SLOTS = ['Morning 7 AM – 10 AM', 'Evening 5 PM – 8 PM'];
+const SLOTS = DELIVERY_SLOTS;
 
 export default function CartDrawer({
   open,
@@ -51,6 +52,7 @@ export default function CartDrawer({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [placedOrder, setPlacedOrder] = useState(null);
+  const [ownerWhatsappUrl, setOwnerWhatsappUrl] = useState('');
 
   if (!open) return null;
 
@@ -59,8 +61,8 @@ export default function CartDrawer({
     0
   );
 
-  const freeAbove = Number(selectedArea?.free_above ?? settings.free_delivery_threshold ?? 300);
-  const baseFee = Number(selectedArea?.delivery_fee ?? settings.default_delivery_fee ?? 25);
+  const freeAbove = Number(selectedArea?.free_above ?? settings.free_delivery_threshold ?? 199);
+  const baseFee = Number(selectedArea?.delivery_fee ?? settings.default_delivery_fee ?? 20);
   const minOrder = Number(selectedArea?.min_order ?? settings.min_order_amount ?? 50);
   const deliveryFee = cart.length === 0 ? 0 : subtotal >= freeAbove ? 0 : baseFee;
   const total = subtotal + deliveryFee;
@@ -69,6 +71,12 @@ export default function CartDrawer({
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
+
+    const cleanPhone = phone.replace(/\D/g, '').slice(-10);
+    if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
+      setError('Please enter a valid 10-digit Indian mobile number.');
+      return;
+    }
 
     if (subtotal < minOrder) {
       setError(`Minimum order for ${selectedArea?.name || 'this area'} is ₹${minOrder}.`);
@@ -79,7 +87,7 @@ export default function CartDrawer({
     try {
       const payload = {
         name: name.trim(),
-        phone: phone.trim(),
+        phone: cleanPhone,
         address: address.trim(),
         landmark: landmark.trim(),
         locality: locality || selectedArea?.name || PERIYAKULAM_ZONES[0],
@@ -108,6 +116,7 @@ export default function CartDrawer({
       );
 
       setPlacedOrder(data.order);
+      setOwnerWhatsappUrl(data.ownerWhatsappUrl || '');
       onClearCart();
     } catch (err) {
       setError(err.message);
@@ -213,16 +222,19 @@ export default function CartDrawer({
               </div>
 
               <a
-                href={buildWhatsAppReceiptUrl({
-                  ownerWhatsapp: getShopWhatsApp(settings),
-                  storeName: settings.store_name,
-                  order: placedOrder,
-                })}
+                href={
+                  ownerWhatsappUrl ||
+                  buildWhatsAppReceiptUrl({
+                    ownerWhatsapp: getShopWhatsApp(settings),
+                    storeName: settings.store_name,
+                    order: placedOrder,
+                  })
+                }
                 target="_blank"
                 rel="noopener noreferrer"
                 class="flex w-full items-center justify-center gap-2 rounded-xl bg-green-600 py-3 text-sm font-bold text-white shadow hover:bg-green-700"
               >
-                Send Order on WhatsApp
+                Send Order Receipt on WhatsApp to Azeez Mart
               </a>
 
               <button

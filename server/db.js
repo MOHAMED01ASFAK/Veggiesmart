@@ -173,13 +173,14 @@ export function getPublicSettings() {
       'Picked Fresh at 5 AM · Delivered in Your Slot'
     ),
     delivery_slots: getSetting('delivery_slots', [
-      'Morning 7 AM – 10 AM',
-      'Evening 5 PM – 8 PM',
+      'Morning Fresh: 7:00 AM – 10:00 AM',
+      'Midday Express: 11:00 AM – 2:00 PM',
+      'Evening Mandi: 5:00 PM – 8:00 PM',
     ]),
-    owner_whatsapp: getSetting('owner_whatsapp', '919876543210'),
+    owner_whatsapp: process.env.OWNER_WHATSAPP || getSetting('owner_whatsapp', '919025519125'),
     upi_id: getSetting('upi_id', 'azeezmart@upi'),
-    free_delivery_threshold: Number(getSetting('free_delivery_threshold', 300)),
-    default_delivery_fee: Number(getSetting('default_delivery_fee', 25)),
+    free_delivery_threshold: Number(getSetting('free_delivery_threshold', 199)),
+    default_delivery_fee: Number(getSetting('default_delivery_fee', 20)),
     min_order_amount: Number(getSetting('min_order_amount', 50)),
     areas: getSetting('areas', []),
   };

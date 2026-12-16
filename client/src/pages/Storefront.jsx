@@ -238,6 +238,21 @@ export default function Storefront({ onNavigate, auth, onLogout }) {
     };
   }, []);
 
+  useEffect(() => {
+    const base = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+    const es = new EventSource(`${base}/api/events/catalog`);
+    es.addEventListener('catalog_update', () => {
+      apiFetch('/api/catalog')
+        .then((data) => {
+          setVegetables(data.vegetables || []);
+          if (data.last_updated_at) setLastUpdatedAt(data.last_updated_at);
+          if (data.settings) setSettings(data.settings);
+        })
+        .catch(() => {});
+    });
+    return () => es.close();
+  }, []);
+
   const selectedArea = useMemo(() => {
     const areas = settings.areas || [];
     return areas.find((a) => a.name === selectedAreaName) || areas[0] || null;

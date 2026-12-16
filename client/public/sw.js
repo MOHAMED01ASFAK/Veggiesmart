@@ -1,5 +1,5 @@
-const CACHE_NAME = 'apna-mandi-v33';
-const SHELL_ASSETS = ['/', '/index.html', '/manifest.json', '/icons/icon-192.png'];
+const CACHE_NAME = 'apna-mandi-v34';
+const SHELL_ASSETS = ['/', '/index.html', '/manifest.json', '/favicon.svg', '/icons/icon-192.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -23,36 +23,22 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
-  // All /api/* requests: network-first (offline fallback only for /api/catalog)
+  // Never cache /api/* or /api/events/* (SSE) — always fetch live from network
   if (url.pathname.startsWith('/api/')) {
-    if (url.pathname === '/api/catalog') {
-      event.respondWith(
-        fetch(request)
-          .then((res) => {
-            if (res.ok) {
-              const clone = res.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+    event.respondWith(
+      fetch(request).catch(
+        () =>
+          new Response(
+            JSON.stringify({
+              error: 'Unable to reach the server. Please ensure the backend is running.',
+            }),
+            {
+              status: 503,
+              headers: { 'Content-Type': 'application/json' },
             }
-            return res;
-          })
-          .catch(() => caches.match(request))
-      );
-    } else {
-      event.respondWith(
-        fetch(request).catch(
-          () =>
-            new Response(
-              JSON.stringify({
-                error: 'Unable to reach the server. Please ensure the backend is running.',
-              }),
-              {
-                status: 503,
-                headers: { 'Content-Type': 'application/json' },
-              }
-            )
-        )
-      );
-    }
+          )
+      )
+    );
     return;
   }
 
@@ -64,8 +50,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Vegetable images: cache-first so photos work offline after first load
-  if (url.pathname.startsWith('/images/veg/')) {
+  // Vegetable images & PWA icons: cache-first
+  if (url.pathname.startsWith('/images/veg/') || url.pathname.startsWith('/icons/')) {
     event.respondWith(
       caches.open(CACHE_NAME).then((cache) =>
         cache.match(request).then(
@@ -81,7 +67,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static assets: cache-first
+  // Other static assets: cache-first
   event.respondWith(
     caches.match(request).then(
       (cached) =>

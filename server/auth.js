@@ -29,13 +29,14 @@ export function isOwnerPhone(phone) {
 }
 
 export function getConfiguredAdminPin() {
-  return String(process.env.ADMIN_PIN || '1234').trim();
+  return String(process.env.ADMIN_PIN || '').trim();
 }
 
 export function verifyPinValue(pin) {
   const cleanPin = String(pin || '').trim();
   if (!cleanPin) return false;
-  if (cleanPin === getConfiguredAdminPin()) return true;
+  const configuredPin = getConfiguredAdminPin();
+  if (configuredPin) return cleanPin === configuredPin;
   const hash = getSetting('admin_pin_hash');
   return Boolean(hash && bcrypt.compareSync(cleanPin, hash));
 }
@@ -76,7 +77,7 @@ export function getAuthenticatedUser(req) {
 }
 
 export function requireOwner(req, res, next) {
-  const headerPin = req.headers['x-admin-pin'];
+  const headerPin = String(req.headers['x-admin-pin'] || req.query?.pin || '').trim();
   if (headerPin && verifyPinValue(headerPin)) {
     req.admin = { role: 'owner', via: 'pin' };
     return next();

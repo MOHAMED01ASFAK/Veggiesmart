@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import { apiFetch, CATEGORIES, formatWeight, PERIYAKULAM_ZONES } from '../api';
+import {
+  apiFetch,
+  buildCustomerStatusWhatsAppUrl,
+  CATEGORIES,
+  formatWeight,
+  PERIYAKULAM_ZONES,
+  playOrderChime,
+} from '../api';
 import { PhoneIcon, RefreshIcon, SearchIcon } from '../components/Icons';
 import VegImage from '../components/VegImage';
 
@@ -80,6 +87,7 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
   const [settings, setSettings] = useState(null);
   const [newPin, setNewPin] = useState('');
   const [toast, setToast] = useState('');
+  const [unreadOrders, setUnreadOrders] = useState(0);
 
   function showToast(msg) {
     setToast(msg);
@@ -126,6 +134,39 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
         .catch(() => {});
     }
   }, [orderFilter, routeFilter, authenticated]);
+
+  useEffect(() => {
+    if (!authenticated) return;
+    const base = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+    const qs = pin.trim() ? `?pin=${encodeURIComponent(pin.trim())}` : '';
+    const es = new EventSource(`${base}/api/events/orders${qs}`, { withCredentials: true });
+
+    es.addEventListener('new_order', (e) => {
+      try {
+        const order = JSON.parse(e.data);
+        setOrders((prev) => {
+          if (prev.some((o) => o.id === order.id)) return prev;
+          return [order, ...prev];
+        });
+        setUnreadOrders((c) => c + 1);
+        playOrderChime();
+        showToast(`New Order ${order.order_number} from ${order.customer_name} (₹${order.total_amount})`);
+      } catch {
+        // ignore malformed SSE payload
+      }
+    });
+
+    es.addEventListener('order_updated', (e) => {
+      try {
+        const updated = JSON.parse(e.data);
+        setOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
+      } catch {
+        // ignore malformed SSE payload
+      }
+    });
+
+    return () => es.close();
+  }, [authenticated]);
 
   const filteredVegetables = useMemo(() => {
     const q = rateSearch.trim().toLowerCase();
@@ -411,14 +452,22 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
             <button
               type="button"
               key={t.id}
-              onClick={() => setTab(t.id)}
-              class={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+              onClick={() => {
+                setTab(t.id);
+                if (t.id === 'orders') setUnreadOrders(0);
+              }}
+              class={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
                 tab === t.id
                   ? 'bg-white text-green-900'
                   : 'text-green-100 hover:bg-green-700'
               }`}
             >
-              {t.label}
+              <span>{t.label}</span>
+              {t.id === 'orders' && unreadOrders > 0 && (
+                <span class="rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-900">
+                  +{unreadOrders}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -563,14 +612,12 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
                           Call
                         </a>
                         <a
-                          href={`https://wa.me/91${order.phone}?text=${encodeURIComponent(
-                            `Hello ${order.customer_name}, update on your order ${order.order_number} (₹${order.total_amount}): Status is now *${order.order_status}*.`
-                          )}`}
+                          href={buildCustomerStatusWhatsAppUrl(order)}
                           target="_blank"
                           rel="noopener noreferrer"
-                          class="flex flex-1 items-center justify-center rounded-lg bg-green-600 py-1.5 text-xs font-bold text-white hover:bg-green-700"
+                          class="flex flex-1 items-center justify-center rounded-lg bg-green-600 px-2 py-1.5 text-xs font-bold text-white hover:bg-green-700"
                         >
-                          WhatsApp
+                          Notify Customer on WhatsApp
                         </a>
                       </div>
 

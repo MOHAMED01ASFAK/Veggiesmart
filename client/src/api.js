@@ -42,14 +42,60 @@ export function buildUpiLink({ upiId, storeName, amount, orderId }) {
 }
 
 export const PERIYAKULAM_ZONES = [
-  'Vadakarai (Periyakulam)',
-  'Thenkarai (Periyakulam)',
-  'Kaikatti (Periyakulam)',
-  'Endapuli (Periyakulam)',
-  'Lakshmipuram (Periyakulam)',
-  'Tamaraikulam (Periyakulam)',
-  'Periyakulam Town',
+  'Vadakarai',
+  'Thenkarai',
+  'Lakshmipuram',
+  'Kaikatti',
+  'Thamaraikulam',
+  'Endapuli',
+  'Genguvarpatti',
+  'Jeyamangalam',
+  'Devadanapatti Road',
 ];
+
+export const DELIVERY_SLOTS = [
+  'Morning Fresh: 7:00 AM – 10:00 AM',
+  'Midday Express: 11:00 AM – 2:00 PM',
+  'Evening Mandi: 5:00 PM – 8:00 PM',
+];
+
+export function playOrderChime() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const notes = [880, 1174.66];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + i * 0.14);
+      gain.gain.setValueAtTime(0.001, now + i * 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.18, now + i * 0.14 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.14 + 0.35);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + i * 0.14);
+      osc.stop(now + i * 0.14 + 0.38);
+    });
+  } catch {
+    // Ignore audio errors if blocked by browser autoplay policy
+  }
+}
+
+export function buildCustomerStatusWhatsAppUrl(order) {
+  const cleanPhone = String(order.phone || '').replace(/\D/g, '').slice(-10);
+  let msg = '';
+  if (order.order_status === 'Packed') {
+    msg = `வணக்கம் ${order.customer_name}! Azeez Mart Periyakulam: உங்கள் ஆர்டர் ${order.order_number} (₹${order.total_amount}) பேக் செய்யப்பட்டுவிட்டது (Packed). விரைவில் டெலிவரி செய்யப்படும்.`;
+  } else if (order.order_status === 'Out for Delivery' || order.order_status === 'Shipped') {
+    msg = `வணக்கம் ${order.customer_name}! Azeez Mart Periyakulam: உங்கள் ஆர்டர் ${order.order_number} (₹${order.total_amount}) டெலிவரிக்கு புறப்பட்டுவிட்டது (Out for Delivery).`;
+  } else {
+    msg = `Hello ${order.customer_name}, Azeez Mart Periyakulam update for Order ${order.order_number} (₹${order.total_amount}): Status is now *${order.order_status}*.`;
+  }
+  return `https://wa.me/91${cleanPhone}?text=${encodeURIComponent(msg)}`;
+}
 
 export function getShopWhatsApp(settings) {
   const raw = String(

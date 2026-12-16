@@ -84,6 +84,30 @@ export default function TrackOrder({ onNavigate }) {
     }
   }, []);
 
+  useEffect(() => {
+    const base = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+    const es = new EventSource(`${base}/api/events/catalog`);
+    es.addEventListener('order_status', (e) => {
+      try {
+        const update = JSON.parse(e.data);
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.id === update.id || o.order_number === update.order_number
+              ? {
+                  ...o,
+                  order_status: update.order_status,
+                  payment_status: update.payment_status ?? o.payment_status,
+                }
+              : o
+          )
+        );
+      } catch {
+        // ignore malformed SSE payload
+      }
+    });
+    return () => es.close();
+  }, []);
+
   function handleSubmit(e) {
     e.preventDefault();
     runSearch(query);
