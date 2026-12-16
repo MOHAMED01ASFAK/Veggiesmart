@@ -185,8 +185,12 @@ app.get('/api/catalog', (req, res) => {
   const rows = showAll
     ? db.prepare('SELECT * FROM vegetables ORDER BY sort_order ASC, id ASC').all()
     : db.prepare('SELECT * FROM vegetables WHERE in_stock = 1 ORDER BY sort_order ASC, id ASC').all();
+  const tsRow = db
+    .prepare('SELECT MAX(updated_at) AS last_updated_at FROM vegetables')
+    .get();
   res.json({
     vegetables: rows.map(formatProductRow),
+    last_updated_at: tsRow?.last_updated_at || null,
     settings: getPublicSettings(),
   });
 });
@@ -535,43 +539,54 @@ app.post('/api/orders', (req, res) => {
   }
 });
 
-// Track orders by customer phone (or order_number)
-app.get('/api/orders/track/:phone', (req, res) => {
-  const param = String(req.params.phone || '').trim();
-  const digits = param.replace(/\D/g, '');
-  let orders = [];
+// Track orders by customer phone or order_number (scoped to authenticated user unless owner)
+function queryScopedOrders(rawQuery, authUser) {
+  const q = String(rawQuery || '').trim();
+  const digits = q.replace(/\D/g, '');
+  const isOwner = authUser.role === 'owner';
 
-  if (!param.toUpperCase().startsWith('HV-') && digits.length >= 10) {
+  if (!q.toUpperCase().startsWith('HV-') && digits.length >= 10) {
     const normalizedPhone = digits.slice(-10);
-    orders = db
+    if (!isOwner && normalizedPhone !== authUser.phone) {
+      return [];
+    }
+    return db
       .prepare('SELECT * FROM orders WHERE phone = ? ORDER BY created_at DESC, id DESC LIMIT 25')
       .all(normalizedPhone);
-  } else {
-    orders = db
-      .prepare('SELECT * FROM orders WHERE UPPER(order_number) = UPPER(?) ORDER BY id DESC')
-      .all(param);
   }
+
+  if (isOwner) {
+    return db
+      .prepare('SELECT * FROM orders WHERE UPPER(order_number) = UPPER(?) ORDER BY id DESC')
+      .all(q);
+  }
+  return db
+    .prepare(
+      'SELECT * FROM orders WHERE UPPER(order_number) = UPPER(?) AND phone = ? ORDER BY id DESC'
+    )
+    .all(q, authUser.phone);
+}
+
+app.get('/api/orders/track/:phone', (req, res) => {
+  const authUser = getAuthenticatedUser(req);
+  if (!authUser) {
+    return res.status(401).json({ error: 'Please log in to track your orders.' });
+  }
+  const orders = queryScopedOrders(req.params.phone, authUser);
   res.json({ orders: attachOrderItems(orders) });
 });
 
 // Track order query-param alias (?q=...)
 app.get('/api/orders/track', (req, res) => {
+  const authUser = getAuthenticatedUser(req);
+  if (!authUser) {
+    return res.status(401).json({ error: 'Please log in to track your orders.' });
+  }
   const q = String(req.query.q || '').trim();
   if (!q) {
     return res.status(400).json({ error: 'Enter an Order Number or 10-digit mobile number.' });
   }
-  const digits = q.replace(/\D/g, '');
-  let orders = [];
-  if (!q.toUpperCase().startsWith('HV-') && digits.length >= 10) {
-    const normalizedPhone = digits.slice(-10);
-    orders = db
-      .prepare('SELECT * FROM orders WHERE phone = ? ORDER BY created_at DESC, id DESC LIMIT 25')
-      .all(normalizedPhone);
-  } else {
-    orders = db
-      .prepare('SELECT * FROM orders WHERE UPPER(order_number) = UPPER(?) ORDER BY id DESC')
-      .all(q);
-  }
+  const orders = queryScopedOrders(q, authUser);
   res.json({ orders: attachOrderItems(orders) });
 });
 

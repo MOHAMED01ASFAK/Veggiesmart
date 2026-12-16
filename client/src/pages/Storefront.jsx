@@ -7,10 +7,33 @@ import {
   WEIGHT_OPTIONS,
 } from '../api';
 import CartDrawer from '../components/CartDrawer';
+import ComboBoxesSection from '../components/ComboBoxesSection';
+import HeroSection from '../components/HeroSection';
 import { AzeezLogo, CartIcon, CloseIcon, HeartIcon, PinIcon, SearchIcon, TruckIcon } from '../components/Icons';
+import InlineTrackOrder from '../components/InlineTrackOrder';
+import JourneySection from '../components/JourneySection';
+import NavDrawer from '../components/NavDrawer';
+import StoreFooter from '../components/StoreFooter';
 import VegCard from '../components/VegCard';
 import VegImage from '../components/VegImage';
+import { MARKETING_CONFIG } from '../config/marketing';
 import { CATEGORY_LABELS_TA, UI_TEXT } from '../i18n';
+
+function formatMandiTimestamp(raw) {
+  if (!raw) return 'Live Periyakulam Mandi Rates';
+  const normalized = raw.includes('T') ? raw : `${raw.replace(' ', 'T')}Z`;
+  const d = new Date(normalized);
+  if (Number.isNaN(d.getTime())) return 'Live Periyakulam Mandi Rates';
+  const timeStr = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const today = new Date();
+  const sameDay =
+    d.getFullYear() === today.getFullYear() &&
+    d.getMonth() === today.getMonth() &&
+    d.getDate() === today.getDate();
+  return sameDay
+    ? `Rates Updated Today at ${timeStr}`
+    : `Rates Updated ${d.toLocaleDateString()} at ${timeStr}`;
+}
 
 const QUICK_CHIPS = [
   { label: 'Tomato', labelTa: 'தக்காளி', query: 'Tomato' },
@@ -141,6 +164,9 @@ export default function Storefront({ onNavigate, auth, onLogout }) {
   });
   const [loading, setLoading] = useState(true);
   const [offlineMode, setOfflineMode] = useState(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState(null);
+  const [navOpen, setNavOpen] = useState(false);
+  const [toastMsg, setToastMsg] = useState('');
 
   const [selectedAreaName, setSelectedAreaName] = useState(
     () => auth?.area || localStorage.getItem('hv_area') || ''
@@ -183,6 +209,7 @@ export default function Storefront({ onNavigate, auth, onLogout }) {
       .then((data) => {
         if (!mounted) return;
         setVegetables(data.vegetables || []);
+        if (data.last_updated_at) setLastUpdatedAt(data.last_updated_at);
         if (data.settings) {
           setSettings(data.settings);
           localStorage.setItem('hv_catalog_cache', JSON.stringify(data));
@@ -198,6 +225,7 @@ export default function Storefront({ onNavigate, auth, onLogout }) {
         if (cached) {
           const parsed = JSON.parse(cached);
           setVegetables(parsed.vegetables || []);
+          if (parsed.last_updated_at) setLastUpdatedAt(parsed.last_updated_at);
           if (parsed.settings) setSettings(parsed.settings);
           setOfflineMode(true);
         }
@@ -314,23 +342,83 @@ export default function Storefront({ onNavigate, auth, onLogout }) {
     0
   );
 
+  function handleAddComboItems(matchedItems, boxTitle) {
+    if (!matchedItems.length) return;
+    setCart((prev) => {
+      const next = [...prev];
+      for (const entry of matchedItems) {
+        const idx = next.findIndex(
+          (item) =>
+            item.vegetable_id === entry.veg.id && item.weight_grams === entry.weight_grams
+        );
+        if (idx >= 0) {
+          next[idx] = { ...next[idx], quantity: next[idx].quantity + (entry.quantity || 1) };
+        } else {
+          next.push({
+            vegetable_id: entry.veg.id,
+            name: entry.veg.name,
+            price_per_kg: entry.veg.price_per_kg,
+            weight_grams: entry.weight_grams,
+            quantity: entry.quantity || 1,
+            image_url: entry.veg.image_url,
+          });
+        }
+      }
+      return next;
+    });
+    setToastMsg(`Added ${boxTitle} (${matchedItems.length} items) to basket!`);
+    setTimeout(() => setToastMsg(''), 2800);
+  }
+
   const freeAbove = Number(selectedArea?.free_above ?? settings.free_delivery_threshold ?? 300);
   const deliveryFee = Number(selectedArea?.delivery_fee ?? settings.default_delivery_fee ?? 25);
   const minOrder = Number(selectedArea?.min_order ?? settings.min_order_amount ?? 50);
+  const whatsappUrl = `https://wa.me/${getShopWhatsApp(settings)}?text=${encodeURIComponent(
+    `Hello ${settings.store_name || 'Azeez Mart'} (Periyakulam), I would like to place/enquire about a fresh vegetable order.`
+  )}`;
 
   return (
-    <div class="min-h-screen overflow-x-hidden pb-24">
-      {/* Top Bar */}
-      <header class="sticky top-0 z-30 border-b border-green-800/10 bg-green-700 text-white shadow-sm">
-        <div class="mx-auto max-w-5xl px-3 py-2.5 sm:px-4">
+    <div id="home" class="min-h-screen overflow-x-hidden bg-azeez-cream pb-24">
+      {/* Sticky Header + Live Mandi Rates Strip */}
+      <header class="sticky top-0 z-40 border-b border-white/10 bg-azeez-green/95 text-white shadow-sm backdrop-blur-md">
+        <div class="flex flex-wrap items-center justify-center gap-2 border-b border-white/10 bg-emerald-950 px-3 py-1.5 text-center text-[11px] font-medium text-emerald-100 sm:text-xs">
+          <span class="inline-flex items-center gap-1.5 font-bold text-azeez-gold">
+            <span class="h-2 w-2 animate-ping rounded-full bg-emerald-400" />
+            LIVE PERIYAKULAM MANDI RATES:
+          </span>
+          <span class="font-semibold text-white">{formatMandiTimestamp(lastUpdatedAt)}</span>
+          {MARKETING_CONFIG.liveRateGuarantee && (
+            <>
+              <span class="hidden text-emerald-400 sm:inline">•</span>
+              <span class="hidden text-emerald-200 sm:inline">
+                {MARKETING_CONFIG.liveRateGuarantee}
+              </span>
+            </>
+          )}
+        </div>
+
+        <div class="mx-auto max-w-6xl px-3 py-2.5 sm:px-6">
           <div class="flex items-center justify-between gap-2">
-            <div class="flex min-w-0 items-center gap-2.5">
-              <AzeezLogo className="h-9 w-9 shrink-0 shadow-sm sm:h-10 sm:w-10" />
+            <div class="flex min-w-0 items-center gap-2 sm:gap-3">
+              <button
+                type="button"
+                onClick={() => setNavOpen(true)}
+                aria-label="Open Navigation Menu"
+                class="group -ml-1 flex items-center gap-2 rounded-xl p-2 text-white transition hover:bg-white/10"
+              >
+                <div class="flex w-5 flex-col gap-1">
+                  <span class="h-0.5 w-full rounded-full bg-white transition group-hover:bg-azeez-gold" />
+                  <span class="h-0.5 w-full rounded-full bg-white transition group-hover:bg-azeez-gold" />
+                  <span class="h-0.5 w-4/5 rounded-full bg-white transition group-hover:w-full group-hover:bg-azeez-gold" />
+                </div>
+              </button>
+
+              <AzeezLogo variant="green" className="h-9 w-9 shrink-0 shadow-sm sm:h-10 sm:w-10" />
               <div class="min-w-0">
-                <h1 class="truncate text-base font-extrabold tracking-tight sm:text-xl">
+                <h1 class="truncate font-display text-base font-bold tracking-tight sm:text-xl">
                   {settings.store_name || 'Azeez Mart'}
                 </h1>
-                <p class="truncate text-[11px] text-green-100">
+                <p class="truncate text-[11px] text-emerald-200">
                   {t.tagline} • {t.minOrder} ₹{minOrder}
                 </p>
               </div>
@@ -340,20 +428,20 @@ export default function Storefront({ onNavigate, auth, onLogout }) {
               <button
                 type="button"
                 onClick={() => setLang((l) => (l === 'en' ? 'ta' : 'en'))}
-                class="rounded-lg border border-green-500/50 bg-green-800/80 px-2 py-1 text-[11px] font-bold text-white hover:bg-green-900 sm:px-2.5 sm:py-1.5 sm:text-xs"
+                class="rounded-full border border-white/20 bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-white/20 sm:px-3 sm:py-1.5 sm:text-xs"
               >
                 {lang === 'en' ? 'தமிழ்' : 'English'}
               </button>
               <button
                 type="button"
                 onClick={() => onNavigate('/wishlist')}
-                class="flex items-center gap-1 rounded-lg bg-green-800/60 px-2 py-1 text-[11px] font-semibold hover:bg-green-800 sm:px-2.5 sm:py-1.5 sm:text-xs"
+                class="flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold transition hover:bg-white/20 sm:px-3 sm:py-1.5 sm:text-xs"
                 aria-label="Wishlist"
               >
-                <HeartIcon className="w-3.5 h-3.5 text-red-200" filled={wishlistIds.length > 0} />
+                <HeartIcon className="h-3.5 w-3.5 text-red-300" filled={wishlistIds.length > 0} />
                 <span class="hidden sm:inline">{t.wishlist}</span>
                 {wishlistIds.length > 0 && (
-                  <span class="rounded-full bg-white/20 px-1.5 text-[10px] font-bold">
+                  <span class="rounded-full bg-azeez-gold px-1.5 text-[10px] font-extrabold text-azeez-green">
                     {wishlistIds.length}
                   </span>
                 )}
@@ -361,25 +449,37 @@ export default function Storefront({ onNavigate, auth, onLogout }) {
               <button
                 type="button"
                 onClick={() => onNavigate('/track')}
-                class="flex items-center gap-1 rounded-lg bg-green-800/60 px-2 py-1 text-[11px] font-semibold hover:bg-green-800 sm:px-2.5 sm:py-1.5 sm:text-xs"
+                class="hidden items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold transition hover:bg-white/20 sm:flex sm:px-3 sm:py-1.5 sm:text-xs"
               >
-                <TruckIcon className="w-3.5 h-3.5" />
-                <span class="hidden sm:inline">{t.myOrders}</span>
+                <TruckIcon className="h-3.5 w-3.5" />
+                <span>{t.myOrders}</span>
               </button>
               {isOwner && (
                 <button
                   type="button"
                   onClick={() => onNavigate('/admin')}
-                  class="rounded-lg bg-amber-400 px-2 py-1 text-[11px] font-extrabold text-slate-900 hover:bg-amber-300 sm:px-2.5 sm:py-1.5 sm:text-xs"
+                  class="rounded-full bg-azeez-gold px-2.5 py-1 text-[11px] font-extrabold text-azeez-green transition hover:bg-yellow-300 sm:px-3 sm:py-1.5 sm:text-xs"
                 >
                   {t.owner}
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => setCartOpen(true)}
+                aria-label="Open Basket"
+                class="flex items-center gap-1.5 rounded-full bg-azeez-gold px-3 py-1 font-display text-xs font-bold text-azeez-green shadow-sm transition hover:bg-yellow-300 sm:px-4 sm:py-1.5 sm:text-sm"
+              >
+                <span>🧺</span>
+                <span class="hidden sm:inline">Basket</span>
+                <span class="flex h-5 w-5 items-center justify-center rounded-full bg-azeez-green text-[11px] font-extrabold text-white">
+                  {cartCount}
+                </span>
+              </button>
               {onLogout && (
                 <button
                   type="button"
                   onClick={onLogout}
-                  class="rounded-lg bg-green-800/40 px-2 py-1 text-[11px] font-semibold text-green-100 hover:bg-green-800 sm:px-2.5 sm:py-1.5 sm:text-xs"
+                  class="hidden rounded-full bg-white/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-100 transition hover:bg-white/20 md:inline-block"
                 >
                   Logout
                 </button>
@@ -388,9 +488,9 @@ export default function Storefront({ onNavigate, auth, onLogout }) {
           </div>
 
           {/* Hometown Area / Pincode Checker */}
-          <div class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-green-800/50 px-3 py-1.5 text-xs">
+          <div class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-950/60 px-3 py-1.5 text-xs">
             <div class="flex min-w-0 flex-1 items-center gap-1.5">
-              <PinIcon className="w-4 h-4 shrink-0 text-green-200" />
+              <PinIcon className="h-4 w-4 shrink-0 text-azeez-gold" />
               <select
                 aria-label="Select hometown locality"
                 value={selectedArea?.name || ''}
@@ -404,38 +504,55 @@ export default function Storefront({ onNavigate, auth, onLogout }) {
                 ))}
               </select>
             </div>
-            <span class="shrink-0 rounded-md bg-green-900/60 px-2 py-0.5 text-[11px] font-medium text-green-100">
+            <span class="shrink-0 rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-100">
               {t.freeAbove} ₹{freeAbove} • ₹{deliveryFee} {t.below}
             </span>
           </div>
         </div>
       </header>
 
-      {/* Search, Quick Chips & Category Tabs (flows cleanly without overlapping header) */}
-      <div class="border-b border-slate-200 bg-slate-50">
-        <div class="mx-auto max-w-5xl px-3 py-2.5 sm:px-4">
-          <div class="relative">
-            <SearchIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="search"
-              placeholder={t.searchPlaceholder}
-              value={search}
-              onInput={(e) => setSearch(e.currentTarget.value)}
-              class="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm focus:border-green-600 focus:outline-none"
-            />
+      {/* Hero Section with Mascot & Wavy Divider */}
+      <HeroSection announcementBanner={settings.announcement_banner} heroSub={t.heroSub} />
+
+      {/* Interactive Farm Journey Section */}
+      <JourneySection />
+
+      {/* Today's Fresh Harvest Section */}
+      <section id="harvest" class="border-y border-emerald-100 bg-azeez-mint/60 py-10 sm:py-14">
+        <div class="mx-auto max-w-6xl px-3 sm:px-6">
+          <div class="mb-5 flex flex-col justify-between gap-4 md:flex-row md:items-end">
+            <div>
+              <span class="mb-2 inline-block rounded-full bg-azeez-gold/30 px-3.5 py-1 text-xs font-bold uppercase tracking-wider text-azeez-green">
+                🚜 Picked Fresh Today
+              </span>
+              <h2 class="font-display text-3xl font-bold text-azeez-green sm:text-4xl">
+                Today&apos;s Fresh Harvest
+              </h2>
+            </div>
+
+            <div class="relative w-full md:w-72">
+              <SearchIcon className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                placeholder={t.searchPlaceholder}
+                value={search}
+                onInput={(e) => setSearch(e.currentTarget.value)}
+                class="w-full rounded-full border border-emerald-200 bg-white py-2.5 pl-10 pr-4 text-sm focus:border-azeez-green focus:outline-none"
+              />
+            </div>
           </div>
 
           {/* Quick-filter chips */}
-          <div class="no-scrollbar mt-2 flex gap-1.5 overflow-x-auto">
+          <div class="no-scrollbar mb-3 flex gap-1.5 overflow-x-auto">
             {QUICK_CHIPS.map((chip) => (
               <button
                 type="button"
                 key={chip.query}
                 onClick={() => setSearch(search === chip.query ? '' : chip.query)}
-                class={`shrink-0 rounded-md px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                class={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold transition ${
                   search.toLowerCase() === chip.query.toLowerCase()
-                    ? 'bg-green-100 text-green-800 border border-green-400'
-                    : 'bg-slate-200/70 text-slate-700 hover:bg-slate-200'
+                    ? 'border border-emerald-500 bg-emerald-100 text-azeez-green'
+                    : 'bg-white/80 text-slate-700 hover:bg-white'
                 }`}
               >
                 {lang === 'ta' ? chip.labelTa : chip.label}
@@ -443,46 +560,35 @@ export default function Storefront({ onNavigate, auth, onLogout }) {
             ))}
           </div>
 
-          <div class="no-scrollbar mt-2 flex gap-1.5 overflow-x-auto pb-0.5">
+          {/* Category Tabs */}
+          <div class="no-scrollbar mb-6 flex gap-2 overflow-x-auto pb-1">
             {CATEGORIES.map((cat) => (
               <button
                 type="button"
                 key={cat}
                 onClick={() => setCategory(cat)}
-                class={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition ${
+                class={`shrink-0 rounded-full px-4 py-1.5 font-display text-xs font-semibold transition sm:text-sm ${
                   category === cat
-                    ? 'bg-green-700 text-white shadow-sm'
-                    : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                    ? 'bg-azeez-green text-white shadow-sm'
+                    : 'border border-emerald-200 bg-white text-azeez-green hover:bg-emerald-50'
                 }`}
               >
                 {lang === 'ta' ? CATEGORY_LABELS_TA[cat] || cat : cat}
               </button>
             ))}
           </div>
-        </div>
-      </div>
 
-      {/* Main Catalog */}
-      <main class="mx-auto max-w-5xl px-3 pt-4 sm:px-4">
-        {/* Hero Banner */}
-        <div class="mb-4 rounded-2xl bg-gradient-to-r from-green-700 to-emerald-600 px-4 py-3.5 text-white shadow-sm">
-          <p class="text-sm font-extrabold sm:text-base">
-            {settings.announcement_banner || t.heroTitle}
-          </p>
-          <p class="mt-0.5 text-xs text-green-100">{t.heroSub}</p>
-        </div>
+          {settings.store_open === false && (
+            <div class="mb-4 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700">
+              Store is currently closed for new orders. You can still browse today&apos;s rates and check My Orders.
+            </div>
+          )}
 
-        {settings.store_open === false && (
-          <div class="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700">
-            Store is currently closed for new orders. You can still browse today&apos;s rates and check My Orders.
-          </div>
-        )}
-
-        {offlineMode && (
-          <div class="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
-            You are viewing cached offline mandi rates. Reconnect to place an order.
-          </div>
-        )}
+          {offlineMode && (
+            <div class="mb-4 rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+              You are viewing cached offline mandi rates. Reconnect to place an order.
+            </div>
+          )}
 
         {/* Shelves: horizontal scroll on mobile, clean aligned 6-col grid on desktop */}
         {!loading && category === 'All' && !search.trim() && (
@@ -587,42 +693,46 @@ export default function Storefront({ onNavigate, auth, onLogout }) {
             })}
           </div>
         )}
-      </main>
-
-      {/* Storefront Footer with Legal & B2B Links */}
-      <footer class="mx-auto mt-10 max-w-5xl border-t border-slate-200 px-4 py-6 text-center text-xs text-slate-500">
-        <p class="font-semibold text-slate-700">
-          {settings.store_name || 'Azeez Mart'} • Periyakulam, Tamil Nadu
-        </p>
-        <div class="mt-2 flex flex-wrap justify-center gap-4">
-          <button type="button" onClick={() => onNavigate('/b2b')} class="hover:text-green-700">
-            B2B Bulk Orders
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('/privacy-policy')}
-            class="hover:text-green-700"
-          >
-            Privacy Policy
-          </button>
-          <button type="button" onClick={() => onNavigate('/terms')} class="hover:text-green-700">
-            Terms of Service
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('/data-deletion')}
-            class="hover:text-green-700"
-          >
-            Data Deletion
-          </button>
         </div>
-      </footer>
+      </section>
+
+      {/* Weekly Family Combos (Live Mandi Prices) */}
+      <ComboBoxesSection
+        vegetables={inStockVegetables}
+        onAddComboItems={handleAddComboItems}
+        storeOpen={settings.store_open !== false}
+      />
+
+      {/* Customer-Scoped Inline Order Tracker */}
+      <InlineTrackOrder defaultPhone={auth?.phone} onNavigate={onNavigate} />
+
+      {/* Storefront Footer with Wavy Divider */}
+      <StoreFooter
+        storeName={settings.store_name}
+        whatsappUrl={whatsappUrl}
+        onNavigate={onNavigate}
+      />
+
+      {toastMsg && (
+        <div class="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full border-2 border-azeez-gold bg-azeez-green px-5 py-2.5 font-display text-xs font-semibold text-white shadow-xl sm:text-sm">
+          ✅ {toastMsg}
+        </div>
+      )}
+
+      <NavDrawer
+        open={navOpen}
+        onClose={() => setNavOpen(false)}
+        onNavigate={onNavigate}
+        storeName={settings.store_name}
+        whatsappUrl={whatsappUrl}
+        isOwner={isOwner}
+        onLogout={onLogout}
+        wishlistCount={wishlistIds.length}
+      />
 
       {/* Floating WhatsApp Order & Support Button */}
       <a
-        href={`https://wa.me/${getShopWhatsApp(settings)}?text=${encodeURIComponent(
-          `Hello ${settings.store_name || 'Azeez Mart'} (Periyakulam), I would like to place/enquire about a fresh vegetable order.`
-        )}`}
+        href={whatsappUrl}
         target="_blank"
         rel="noopener noreferrer"
         aria-label="WhatsApp Order and Support"

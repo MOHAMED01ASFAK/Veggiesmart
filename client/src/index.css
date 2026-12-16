@@ -3,14 +3,52 @@
 @tailwind utilities;
 
 @layer base {
+  html {
+    scroll-behavior: smooth;
+  }
   body {
+    background-color: #FFFDF7;
+    color: #14532D;
     -webkit-tap-highlight-color: transparent;
   }
+}
+
+@keyframes floatSlow {
+  0%, 100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-10px) rotate(1.5deg);
+  }
+}
+
+.animate-float {
+  animation: floatSlow 4.5s ease-in-out infinite;
+}
+
+@keyframes wiggle {
+  0%, 100% {
+    transform: rotate(-4deg);
+  }
+  50% {
+    transform: rotate(4deg);
+  }
+}
+
+.animate-wiggle {
+  animation: wiggle 3s ease-in-out infinite;
+}
+
+.ribbon-banner {
+  background: linear-gradient(135deg, #FDE047 0%, #FACC15 55%, #F59E0B 100%);
+  border-radius: 9999px;
+  box-shadow: 0 8px 0 #D97706, 0 14px 24px rgba(217, 119, 6, 0.25);
 }
 
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
