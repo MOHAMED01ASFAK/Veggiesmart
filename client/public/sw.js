@@ -1,4 +1,4 @@
-const CACHE_NAME = 'apna-mandi-v34';
+const CACHE_NAME = 'apna-mandi-v35';
 const SHELL_ASSETS = ['/', '/index.html', '/manifest.json', '/favicon.svg', '/icons/icon-192.png'];
 
 self.addEventListener('install', (event) => {

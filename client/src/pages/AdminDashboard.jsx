@@ -57,6 +57,7 @@ const STATUS_BADGES = {
 export default function AdminDashboard({ onNavigate, auth, onLogout }) {
   const [authChecked, setAuthChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
+  const [adminName, setAdminName] = useState('Ashfag');
   const [pin, setPin] = useState('');
   const [loggingIn, setLoggingIn] = useState(false);
   const [loginError, setLoginError] = useState('');
@@ -186,7 +187,7 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
     try {
       await apiFetch('/api/admin/login', {
         method: 'POST',
-        body: JSON.stringify({ pin }),
+        body: JSON.stringify({ name: adminName.trim(), pin }),
       });
       setAuthenticated(true);
       setPin('');
@@ -364,7 +365,7 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
           <div class="text-center">
             <h1 class="text-lg font-extrabold text-slate-900">Store Owner Login</h1>
             <p class="mt-1 text-xs text-slate-500">
-              Enter your Admin PIN to manage orders &amp; mandi rates
+              Sign in as Store Admin to manage orders &amp; mandi rates
             </p>
           </div>
 
@@ -381,14 +382,30 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
             </div>
           )}
 
-          <input
-            type="password"
-            required
-            placeholder="Enter Admin PIN (default: 1234)"
-            value={pin}
-            onInput={(e) => setPin(e.currentTarget.value)}
-            class="mt-4 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-center text-base tracking-widest focus:border-green-600 focus:outline-none"
-          />
+          <div class="mt-4 space-y-3">
+            <div>
+              <label class="mb-1 block text-xs font-semibold text-slate-600">Admin Name</label>
+              <input
+                type="text"
+                required
+                placeholder="Ashfag"
+                value={adminName}
+                onInput={(e) => setAdminName(e.currentTarget.value)}
+                class="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm font-semibold focus:border-green-600 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-semibold text-slate-600">Password / PIN</label>
+              <input
+                type="password"
+                required
+                placeholder="Enter Password"
+                value={pin}
+                onInput={(e) => setPin(e.currentTarget.value)}
+                class="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-center text-base tracking-widest focus:border-green-600 focus:outline-none"
+              />
+            </div>
+          </div>
 
           <button
             type="submit"
@@ -416,12 +433,10 @@ export default function AdminDashboard({ onNavigate, auth, onLogout }) {
       <header class="sticky top-0 z-30 border-b border-slate-200 bg-green-800 text-white">
         <div class="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
           <div class="flex items-center gap-2">
-            <h1 class="text-base font-extrabold">Owner Dashboard</h1>
-            {auth?.phone && (
-              <span class="hidden rounded-full bg-green-900/50 px-2 py-0.5 text-[11px] font-medium text-green-100 sm:inline">
-                +91 {auth.phone}
-              </span>
-            )}
+            <h1 class="text-base font-extrabold">Ashfag • Owner Dashboard</h1>
+            <span class="hidden rounded-full bg-green-900/50 px-2.5 py-0.5 text-[11px] font-medium text-green-100 sm:inline">
+              WhatsApp: +91 9025519125
+            </span>
           </div>
           <div class="flex items-center gap-2">
             <button

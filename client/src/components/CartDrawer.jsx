@@ -234,7 +234,7 @@ export default function CartDrawer({
                 rel="noopener noreferrer"
                 class="flex w-full items-center justify-center gap-2 rounded-xl bg-green-600 py-3 text-sm font-bold text-white shadow hover:bg-green-700"
               >
-                Send Order Receipt on WhatsApp to Azeez Mart
+                Send Order to Admin WhatsApp (+91 9025519125)
               </a>
 
               <button

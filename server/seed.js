@@ -98,7 +98,7 @@ export function seedDatabase({ force = false } = {}) {
     setSetting('store_name', 'Azeez Mart');
   }
   if (force || !getSetting('owner_whatsapp')) {
-    setSetting('owner_whatsapp', '919876543210');
+    setSetting('owner_whatsapp', process.env.OWNER_WHATSAPP || '919025519125');
   }
   if (force || !getSetting('upi_id')) {
     setSetting('upi_id', 'azeezmart@upi');
@@ -116,7 +116,7 @@ export function seedDatabase({ force = false } = {}) {
     setSetting('areas', DEFAULT_AREAS);
   }
 
-  const adminPin = process.env.ADMIN_PIN || '1234';
+  const adminPin = process.env.ADMIN_PIN || '1986';
   if (force || !getSetting('admin_pin_hash')) {
     const hash = bcrypt.hashSync(adminPin, 10);
     setSetting('admin_pin_hash', hash);

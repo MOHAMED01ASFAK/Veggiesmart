@@ -99,14 +99,14 @@ export function buildCustomerStatusWhatsAppUrl(order) {
 
 export function getShopWhatsApp(settings) {
   const raw = String(
-    import.meta.env.VITE_SHOP_WHATSAPP || settings?.owner_whatsapp || '919876543210'
+    import.meta.env.VITE_SHOP_WHATSAPP || settings?.owner_whatsapp || '919025519125'
   ).replace(/\D/g, '');
   return raw.length === 10 ? `91${raw}` : raw;
 }
 
 export function buildWhatsAppReceiptUrl({ ownerWhatsapp, storeName, order }) {
   const phone = String(
-    import.meta.env.VITE_SHOP_WHATSAPP || ownerWhatsapp || '919876543210'
+    import.meta.env.VITE_SHOP_WHATSAPP || ownerWhatsapp || '919025519125'
   ).replace(/\D/g, '');
   const target = phone.length === 10 ? `91${phone}` : phone;
   const orderNum = order.order_number || order.id;

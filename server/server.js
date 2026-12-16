@@ -678,9 +678,14 @@ app.get('/api/orders/track', (req, res) => {
 
 // Admin Auth
 app.post('/api/admin/login', (req, res) => {
-  const pin = String(req.body?.pin || '').trim();
+  const name = String(req.body?.name ?? req.body?.username ?? '').trim();
+  const pin = String(req.body?.pin ?? req.body?.password ?? '').trim();
+  const expectedName = String(process.env.ADMIN_NAME || 'Ashfag').trim();
+  if (name && name.toLowerCase() !== expectedName.toLowerCase()) {
+    return res.status(401).json({ error: 'Invalid Admin Name or Password.' });
+  }
   if (!verifyPinValue(pin)) {
-    return res.status(401).json({ error: 'Invalid Admin PIN.' });
+    return res.status(401).json({ error: 'Invalid Admin Name or Password.' });
   }
   const token = signAdminToken();
   res.cookie(COOKIE_NAME, token, {
@@ -689,7 +694,7 @@ app.post('/api/admin/login', (req, res) => {
     secure: process.env.NODE_ENV === 'production' && process.env.COOKIE_SECURE === 'true',
     maxAge: 7 * 24 * 60 * 60 * 1000,
   });
-  res.json({ ok: true });
+  res.json({ ok: true, admin_name: expectedName });
 });
 
 app.post('/api/admin/logout', (_req, res) => {
